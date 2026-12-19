@@ -67,7 +67,28 @@ La selección de Java tiene en cuenta los requisitos de la versión del juego, e
 
 Actualmente, Obsidia permite iniciar Minecraft en modo offline utilizando un nombre de jugador local.
 
-La compatibilidad con cuentas Microsoft que tengan una licencia de Minecraft Java todavía no está disponible en la versión actual y queda como objetivo de desarrollo.
+El uso de cuentas premium de Microsoft/Minecraft todavía no está disponible: el acceso oficial de launchers de terceros a la API de Minecraft requiere una aprobación de Mojang que aún no fue concedida. Queda como objetivo de desarrollo.
+
+### 🧪 Oblab (laboratorio de modpacks)
+
+Creá, exportá, importá y actualizá modpacks desde el launcher:
+
+- Exportar tu instancia como `.oblab` (formato propio, autocontenido), `.mrpack` (Modrinth) o `.zip` genérico.
+- Importar modpacks y crear una instancia nueva con sus mods.
+- Actualizar un modpack a otra versión de Minecraft o loader, con resolución automática de dependencias.
+- Soltar archivos del Explorador directamente en la ventana.
+
+### ⏱️ Horas jugadas
+
+El launcher registra el tiempo de juego por instancia y lo muestra en las tarjetas de instancias y en «Mi cuenta».
+
+### 🖌️ Editor de skins
+
+Editor de skins integrado con capas base y exterior, modelo Classic/Slim, herramientas de lápiz, borrador, relleno y cuentagotas, y biblioteca de skins.
+
+### 🔄 Actualizaciones
+
+Obsidia detecta versiones nuevas publicadas en GitHub Releases. Si ya está instalado, la actualización se aplica sobre la instalación existente (sin reinstalar desde cero) y avisa desde la pantalla de inicio.
 
 ### 🌐 Servidores
 
@@ -104,11 +125,11 @@ Obsidia está desarrollado con tecnologías orientadas a crear una aplicación d
 
 ## 📥 Descargar
 
-Obsidia se encuentra actualmente en desarrollo.
-
-Cuando haya versiones compiladas disponibles, se publicarán en:
+Las versiones compiladas se publican en:
 
 **[GitHub Releases](https://github.com/lautarolopez748-wq/Obsidia-Launcher/releases)**
+
+Instalador para Windows (NSIS). Si ya tenés Obsidia instalado, la app te avisa cuando hay una versión nueva y se actualiza sola.
 
 ---
 
@@ -121,7 +142,7 @@ Obsidia continúa evolucionando. Algunas de las áreas previstas son:
 - Permitir recuperar colecciones de mods al cambiar entre loaders.
 - Seguir mejorando la gestión de instancias y la experiencia de usuario.
 - Ampliar las pruebas de compatibilidad y estabilidad.
-- Incorporar y verificar el inicio de sesión con cuentas Microsoft/Minecraft premium.
+- Obtener la aprobación de Mojang para el acceso oficial a la API de Minecraft.
 
 Las funciones planificadas no deben considerarse disponibles hasta que estén implementadas y verificadas.
 
