@@ -1191,9 +1191,13 @@ pub fn update_entry_icons(
     let mut entries = content::read_index(instance_dir, kind)?;
     let mut changed = false;
     for entry in entries.iter_mut() {
-        if entry.icon_url.is_none()
-            && let Some(icon) = icons.get(&entry.slug)
-        {
+        if entry.icon_url.is_some() {
+            continue;
+        }
+        let icon = icons
+            .get(&entry.slug)
+            .or_else(|| entry.project_id.as_ref().and_then(|pid| icons.get(pid)));
+        if let Some(icon) = icon {
             entry.icon_url = Some(icon.clone());
             changed = true;
         }
@@ -4452,6 +4456,57 @@ mod tests {
         assert_eq!(eb.filename, "mod-b.jar");
         assert_eq!(eb.version_id, "v2");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_entry_icons_usa_project_id_si_falta_slug() {
+        use crate::content::{ContentEntry, read_index, write_index};
+        let dir = std::env::temp_dir().join(format!(
+            "obsidia-fsx-{}-update-icons-pid",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".obsidia")).unwrap();
+        fs::create_dir_all(dir.join("mods")).unwrap();
+
+        write_index(
+            &dir,
+            "mods",
+            &[ContentEntry {
+                // Algunas dependencias se indexan con el project_id como slug;
+                // otras entradas solo traen project_id. Ambos casos deben cubrirse.
+                slug: "dependencia-id".to_string(),
+                project_id: Some("PID123".to_string()),
+                version_id: "v1".to_string(),
+                filename: "dep.jar".to_string(),
+                sha1: None,
+                loader: None,
+                mc_version: None,
+                icon_url: None,
+                source: "modrinth".to_string(),
+                managed_by_obsidia: true,
+            }],
+        )
+        .unwrap();
+
+        let mut icons = HashMap::new();
+        icons.insert(
+            "PID123".to_string(),
+            "https://cdn.example.com/dep.png".to_string(),
+        );
+        icons.insert(
+            "otro".to_string(),
+            "https://cdn.example.com/otro.png".to_string(),
+        );
+
+        update_entry_icons(&dir, "mods", &icons).unwrap();
+
+        let entries = read_index(&dir, "mods").unwrap();
+        assert_eq!(
+            entries[0].icon_url.as_deref(),
+            Some("https://cdn.example.com/dep.png")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

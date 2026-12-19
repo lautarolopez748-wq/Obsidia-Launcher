@@ -1,4 +1,4 @@
-﻿<script>
+<script>
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
@@ -9,6 +9,7 @@ import SkinEditorOverlay from "$lib/skin-editor/SkinEditorOverlay.svelte";
 import { readSkinsDataUrls, slotIdAt, slotIndexOfId, metaAppend, metaRemoveAt } from "$lib/skin-editor/launcher-store";
 
 import { ic, TABS, G, TRASH, LOADERS, RAMS, STG, LBL, esc, norm, validName, normRam, skinFace, paintSkinCanvases, accCard, trb, resCard, modCard, irisBanner, safeImageUrl } from "$lib/utils.js";
+import { defaultOblabState, oblabView, oblabScan, oblabLoadMods, oblabHandleAction, oblabHandleChange } from '$lib/oblab.js';
 // Figuras 3D de «Mi cuenta»: ambas capas de la skin, Classic/Slim.
 import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
 
@@ -33,7 +34,10 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     np:false, npEdit:-1, npName:'', npVersion:'', npLoader:'Vanilla', npLoaderVersion:'', npRam:4, npJava:'', npErr:'', npBusy:false, npFullscreen:false, npBlock:'',
     javas:[],
     plan:null, planSlug:'', planKind:'', planId:null, planInstance:'', pendingRender:false,
-    progress:{}, prePlans:[], updateCheckTs:{}, prePlanPending:[]
+    progress:{}, prePlans:[], updateCheckTs:{}, prePlanPending:[], playtime:[],
+    isOffline: false,
+    appUpdate: null,
+    oblab: defaultOblabState()
   };
 
   // Editor de skins (pantalla superpuesta, fuera del innerHTML de #view).
@@ -44,6 +48,8 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   // Instancia del perfil activo: cada perfil nuevo tiene su carpeta con mods, packs y mundos.
   // Los perfiles viejos (sin id) usan el token explícito "legacy" (.minecraft).
   const inst = () => (P[S.p] && P[S.p].id) || 'legacy';
+  const fmtPlaytime = (secs) => { const h=Math.floor((secs||0)/3600); const m=Math.floor(((secs||0)%3600)/60); return h+' h '+m+' min'; };
+  const playtimeOf = (id) => { const e=(S.playtime||[]).find(x=>x.instance===id); return e ? e.seconds + (e.session_started_at ? Math.max(0, Date.now()/1000 - e.session_started_at) : 0) : 0; };
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   // Clave de progreso que separa el mismo slug entre distintas instancias.
   /** @param {string} slug @param {string} instance @param {any[]} [deps] */
@@ -54,7 +60,16 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   }
   // Categorías tal como las nombra Modrinth (facet `categories`).
   const CAT = { 'Optimización':'optimization', 'Gráficos':'graphics', 'Utilidades':'utility' };
-  // La clave vieja de localStorage se conserva para no perder los mapas ya guardados.
+  // Estado de conexión sin fetch: el CSP del webview bloquea pedidos externos
+  // (connect-src ipc: http://ipc.localhost). navigator.onLine + los eventos
+  // online/offline alcanzan para evitar consultas cuando no hay red; si hay red
+  // pero no internet, los catch de las checks ya marcan "sin actualizaciones".
+  function setupConnectivity(){
+    if (typeof navigator !== 'undefined') S.isOffline = navigator.onLine === false;
+    window.addEventListener('online', () => { S.isOffline = false; });
+    window.addEventListener('offline', () => { S.isOffline = true; });
+  }
+  onMount(() => { setupConnectivity(); invoke('check_app_update').then(r => { S.appUpdate = r; render(); }).catch(()=>{}); });
   // Los perfiles sin id usan la clave histórica 'global'.
   /** @param {any} x */
   const mapInstance = x => (x && x !== 'legacy') ? x : 'global';
@@ -186,7 +201,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   function cards(){
     return P.map((p,i)=>{
       const block = esc(encodeURIComponent(p.block || 'Crafting_Table'));
-      return `<div class="pcard ${i==S.p?'on':''}" role="button" tabindex="0" data-act="sel" data-i="${i}"><div class="slot"><img src="/images/blocks/${block}.png" alt=""></div><div class="pinfo"><b>${esc(p.n)}</b><span class="${i==S.p?'on':''}">${i==S.p?'Activo · ':''}${esc(p.s)}</span></div>${S.migratingProfile===p.n?'<span class="mu" style="color:#FBBF24">Migrando…</span>':`<button class="edit" data-act="ped" data-i="${i}">Editar</button>${p.id?'':`<button class="mig" data-act="migrate" data-i="${i}" title="Migrar a instancia independiente">Migrar</button>`}`}</div>`;
+      return `<div class="pcard ${i==S.p?'on':''}" role="button" tabindex="0" data-act="sel" data-i="${i}"><div class="slot"><img src="/images/blocks/${block}.png" alt=""></div><div class="pinfo"><b>${esc(p.n)}</b><span class="${i==S.p?'on':''}">${i==S.p?'Activo · ':''}${esc(p.s)} · ${fmtPlaytime(playtimeOf(p.id||'legacy'))}</span></div>${S.migratingProfile===p.n?'<span class="mu" style="color:#FBBF24">Migrando…</span>':`<button class="edit" data-act="ped" data-i="${i}">Editar</button>${p.id?'':`<button class="mig" data-act="migrate" data-i="${i}" title="Migrar a instancia independiente">Migrar</button>`}`}</div>`;
     }).join('');
   }
   const newCard = `<button class="newcard" data-act="new"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Nueva instancia</button>`;
@@ -215,7 +230,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
           <div class="np-field"><label for="np-version">Versión de Minecraft</label><div class="np-selwrap"><select id="np-version" class="np-in" ${editing?'disabled':''}>${versions.map(v=>`<option ${v==S.npVersion?'selected':''}>${esc(v)}</option>`).join('')}</select><span class="np-ico">${editing?lockIco:chevIco}</span></div></div>
           <div class="np-field"><label for="np-loader">Loader</label><div class="np-selwrap"><select id="np-loader" class="np-in" ${editing?'disabled':''}>${LOADERS.map(l=>`<option ${l==S.npLoader?'selected':''}>${l}</option>`).join('')}</select><span class="np-ico">${editing?lockIco:chevIco}</span></div></div>
         </div>
-        <div class="np-note">${infoIco}<span>${editing?'La versión y el loader quedan fijos al crear la instancia. Para cambiarlos, creá una nueva.':'Fabric y Forge se instalan solos la primera vez que jugás.'}</span></div>
+        <div class="np-note">${infoIco}<span>${editing?'Para cambiar la versión o el loader, usá Oblab → Actualizar.':'Fabric y Forge se instalan solos la primera vez que jugás.'}</span></div>
         <div class="np-grid2">
           <div class="np-field"><label for="np-ram">RAM asignada</label><div class="np-selwrap"><select id="np-ram" class="np-in">${rams.map(r=>`<option value="${r}" ${r==S.npRam?'selected':''}>${r} GB</option>`).join('')}</select><span class="np-ico">${chevIco}</span></div></div>
           <div class="np-field"><label for="np-java">Java</label><div class="np-selwrap"><select id="np-java" class="np-in"><option value="">Automático</option>${S.javas.map(j=>`<option value="${esc(j.path)}" ${j.path==S.npJava?'selected':''}>${esc(j.version||j.path)}</option>`).join('')}</select><span class="np-ico">${chevIco}</span></div></div>
@@ -470,6 +485,8 @@ async function loadInventory(instance){
   /** @param {string} kind @param {string} [instance] */
   async function checkUpdatesIfDue(kind, instance){
     const target = instance || inst();
+    // Si estamos offline, saltar consulta remota totalmente.
+    if (S.isOffline) return;
     const key = `${target}|${kind}`;
     const now = Date.now();
     const last = S.updateCheckTs[key] || 0;
@@ -482,7 +499,12 @@ async function loadInventory(instance){
         const arr = S.content[kind] || [];
         for (const e of arr) if (m.has(e.file)) e.hay_actualizacion = m.get(e.file);
       }
-    } catch(e){}
+    } catch(e) {
+      // Error de red: marcar todas las actualizaciones como false para evitar
+      // que el usuario vea "actualizaciones disponibles" estando offline.
+      const arr = S.content[kind] || [];
+      for (const e of arr) e.hay_actualizacion = false;
+    }
     if (target === inst() && S.tab === 'mods') { refreshGrid(); renderOrDefer(); }
   }
   async function refreshFiles(){
@@ -490,6 +512,8 @@ async function loadInventory(instance){
     await syncInventory(instance);
     (async () => {
       for (const k of ['mods','shaders','packs']) {
+        // Si estamos offline, saltar consulta remota.
+        if (S.isOffline) continue;
         try {
           const ups = await invoke('check_content_updates', { instance, kind:k });
           if (Array.isArray(ups)) {
@@ -497,7 +521,12 @@ async function loadInventory(instance){
             const arr = S.content[k] || [];
             for (const e of arr) if (m.has(e.file)) e.hay_actualizacion = m.get(e.file);
           }
-        } catch(e){}
+        } catch(e) {
+          // Error de red: marcar como sin actualizaciones para evitar que el
+          // usuario vea "actualizaciones disponibles" estando offline.
+          const arr = S.content[k] || [];
+          for (const e of arr) e.hay_actualizacion = false;
+        }
       }
       if (S.tab === 'mods') { refreshGrid(); renderOrDefer(); }
     })();
@@ -794,6 +823,8 @@ async function savePacks(){
   }
 
   // ───────────── Servidores ─────────────
+
+
   function servers(){
     const pc = x => x<60?'#34D399':x<120?'#FBBF24':'#F87171';
     return `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap"><h1>Servidores</h1><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="sec" style="height:44px" data-act="sref">${S.rf?'Actualizando…':'Actualizar'}</button><button class="ib" style="margin:0;padding:0 22px;height:44px" data-act="sadd">+ Añadir servidor</button></div></div>
@@ -858,6 +889,7 @@ function account(){
               <div><b>${P[S.p] ? `${esc(p.loader || 'Vanilla')} ${esc(p.version || '—')}` : 'Sin instancia'}</b><span>instancia activa</span></div>
               <div><b>${modCount}</b><span>mods instalados</span></div>
               <div><b>${ramGb} GB</b><span>RAM asignada</span></div>
+              <div><b>${fmtPlaytime(playtimeOf(inst()))}</b><span>horas jugadas</span></div>
             </div>
           </div>
         </section>
@@ -988,6 +1020,7 @@ function account(){
       unClosed = await listen('minecraft-closed', (ev) => {
         const payload = ev.payload || {};
         if (payload.instance && payload.instance !== instanceId) return;
+        invoke('oblab_playtime', { instance: null }).then(list => { S.playtime = list || []; render(); }).catch(()=>{});
         S.pg = null; S.launchMsg = ''; render();
         if (unClosed) { try { unClosed(); } catch(e){} unClosed = null; }
       });
@@ -1111,7 +1144,7 @@ function account(){
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const a = b.dataset.act, d = b.dataset;
-    if (a=='go'){ S.tab = d.t; render(); if (d.t==='servers') pingAll(); if (d.t==='mods'){ if (S.content.mods && S.content.mods.length) { doSearch(); checkUpdatesIfDue('mods'); } else { await syncInventory(inst()); doSearch(); checkUpdatesIfDue('mods'); } } }
+    if (a=='go'){ S.tab = d.t; render(); if (d.t==='servers') pingAll(); if (d.t==='mods'){ if (S.content.mods && S.content.mods.length) { doSearch(); checkUpdatesIfDue('mods'); } else { await syncInventory(inst()); doSearch(); checkUpdatesIfDue('mods'); } } if (d.t==='oblab'){ await oblabScan(oblabCtx(), {silent:true}); await oblabLoadMods(oblabCtx(), S.oblab.inst || inst()); render(); } }
     else if (a=='sel'){ selectProfile(+d.i); render(); syncInventory(inst()).then(()=>{ if (S.tab==='home'||S.tab==='profiles') render(); }).catch(()=>{}); }
     else if (a=='play'){ play(); }
     else if (a=='new'){ openNew(); }
@@ -1119,7 +1152,14 @@ function account(){
     else if (a=='migrate'){
         const p = P[+d.i];
         if (!p || p.id){ toast('Este perfil ya es una instancia propia.', true); return; }
-        const confirmMsg = `¿Migrar el perfil '${p.n}' a una instancia independiente?\n\nSe copiarán mods, shaders, resource packs, configuraciones y options.txt desde .minecraft.\n\nLa instalación original de .minecraft no se moverá ni se borrará.\nLos mundos compartidos se conservan para todas las instancias.\n\nEsta acción es por este perfil solamente; no se migra nada automáticamente.`;
+        const confirmMsg = `¿Migrar el perfil '${p.n}' a una instancia independiente?
+
+Se copiarán mods, shaders, resource packs, configuraciones y options.txt desde .minecraft.
+
+La instalación original de .minecraft no se moverá ni se borrará.
+Los mundos compartidos se conservan para todas las instancias.
+
+Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
         if (!confirm(confirmMsg)) return;
         S.migratingProfile = p.n;
         render();
@@ -1134,6 +1174,9 @@ function account(){
             S.migratingProfile = '';
             render();
         }
+    }
+    else if (a && a.startsWith('olab')){
+      await oblabHandleAction(oblabCtx(), a, d, e, b);
     }
     else if (a=='npclose'){ if (e.target !== b) return; S.np = false; S.npEdit = -1; render(); }
     else if (a=='npcreate'){ saveProfileFromModal(); }
@@ -1299,6 +1342,7 @@ function account(){
     else if (e.target && e.target.id=='np-java') S.npJava = e.target.value;
     else if (e.target && e.target.id=='np-block') S.npBlock = e.target.value;
     else if (e.target && e.target.id=='np-fullscreen') S.npFullscreen = !!e.target.checked;
+    else if (e.target && e.target.id && String(e.target.id).startsWith('oblab-')){ oblabHandleChange(oblabCtx(), e); }
   }
   function onInput(e){
     const id = e.target.id;
@@ -1314,6 +1358,12 @@ function account(){
     else if (id=='np-name'){ S.npName = e.target.value; }
     else if (id=='sn'){ S.ns = e.target.value; }
     else if (id=='sa'){ S.na = e.target.value; }
+    else if (id=='olab-name'){ S.oblab.name = e.target.value; }
+    else if (id=='olab-ver'){ S.oblab.version = e.target.value; }
+    else if (id=='olab-summary'){ S.oblab.summary = e.target.value; }
+    else if (id=='olab-target-mc'){ S.oblab.targetMc = e.target.value; }
+    else if (id=='olab-new-name'){ S.oblab.newName = e.target.value; }
+    else if (id=='olab-import-name'){ S.oblab.importName = e.target.value; }
   }
   function onKey(e){
     if ((e.key==='Enter' || e.key===' ') && e.target.matches && e.target.matches('[role=button][data-act]')){ e.preventDefault(); e.target.click(); }
@@ -1322,20 +1372,32 @@ function account(){
   }
 
   // ───────────── Render ─────────────
+
+  function oblabCtx(){ return { S:()=>S, P:()=>P, Q, invoke, render, toast, inst, versions:()=>VERSIONS, confirm: (m)=>confirm(m), loadProfiles }; }
+
   function render(){
     const view = Q('#view');
     if (!view) return;
+    // Conservar el scroll al reemplazar el innerHTML.
+    const wrapEl = Q('#wrap');
+    const wrapScroll = wrapEl ? wrapEl.scrollTop : 0;
+    const scrolls = {};
+    view.querySelectorAll('[data-scroll]').forEach(n => { scrolls[n.dataset.scroll] = n.scrollTop; });
     const ae = document.activeElement;
     const focusId = ae && ae.id ? ae.id : '';
     const selStart = ae && typeof ae.selectionStart === 'number' ? ae.selectionStart : null;
     const selEnd = ae && typeof ae.selectionEnd === 'number' ? ae.selectionEnd : null;
     navHtml = TABS.map(([k,label])=>`<button class="${S.tab===k?'on':''}" data-act="go" data-t="${k}" aria-label="${label}">${ic(k)}<span>${esc(label)}</span></button>`).join('');
     accHtml = accCard(S.sk, S.nick, S.ms, S.skins);
-    let html = { home, profiles, mods, servers, settings, account }[S.tab]();
+    let html = (S.tab==='oblab' ? oblabView(oblabCtx()) : { home, profiles, mods, servers, settings, account }[S.tab]());
     if (S.np) html += npModal();
     if (S.msc) html += msModal();
     if (S.plan) html += planModal();
     view.innerHTML = html;
+    if (wrapEl) wrapEl.scrollTop = wrapScroll;
+    view.querySelectorAll('[data-scroll]').forEach(n => {
+      if (Object.prototype.hasOwnProperty.call(scrolls, n.dataset.scroll)) n.scrollTop = scrolls[n.dataset.scroll];
+    });
     paintSkinCanvases(view);
     paintSkinFigures(view);
     S.pendingRender = false;
@@ -1905,6 +1967,66 @@ function account(){
     .mods-page .btn.sec:hover{background:rgba(255,255,255,.12)}
     .mods-page .btn.done{background:rgba(134,239,172,.1);color:#BBF7D0;border:1px solid rgba(134,239,172,.25);cursor:default}
     .mods-page .btn:disabled{opacity:.75;cursor:default}
+
+    /* Oblab (maqueta, prefijado) */
+    .oblab-page{display:flex;flex-direction:column;gap:20px}
+    .oblab-page .topbar{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+    .oblab-page .hello{font-size:10.5px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:#8B869E;margin-bottom:5px}
+    .oblab-page h1{margin:0;font:600 26px/1.2 Sora,Inter,system-ui,sans-serif;letter-spacing:-.2px}
+    .oblab-page .inst{display:inline-flex;align-items:center;gap:9px;height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.03);font-size:13px;color:#D5D1E3}
+    .oblab-page .inst i{width:7px;height:7px;border-radius:50%;background:#86EFAC}
+    .oblab-page .bar2{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+    .oblab-page .panel{background:#121019;border:1px solid var(--line);border-radius:18px;padding:22px 24px}
+    .oblab-page .head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px;flex-wrap:wrap}
+    .oblab-page .head h3{margin:0;font:600 15.5px/1.2 Sora,Inter,system-ui,sans-serif}.oblab-page .head span{font-size:11.5px;color:var(--mu)}
+    .oblab-page .cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));align-items:start;gap:14px}
+    .oblab-page .card{display:flex;flex-direction:column;gap:14px;padding:16px;border-radius:16px;border:1px solid var(--line);background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012));transition:border-color .15s;min-width:0}
+    .oblab-page .card:hover{border-color:rgba(255,255,255,.14)}
+    .oblab-page .thumb{position:relative;height:128px;border-radius:14px;overflow:hidden;background-size:cover;background-position:center}
+    .oblab-page .thumb div{position:absolute;left:0;right:0;bottom:0;padding:12px 14px;background:linear-gradient(transparent,rgba(10,8,20,.9))}
+    .oblab-page .thumb b{font-size:16px;line-height:1.3}
+    .oblab-page .meta{display:flex;gap:7px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--mu)}
+    .oblab-page .tag{padding:2px 9px;border-radius:999px;background:rgba(255,255,255,.06);color:#CFCBDC}
+    .oblab-page .foot{display:flex;gap:8px;margin-top:auto}
+    .oblab-page .foot .ib{flex:1;margin-top:0;height:38px;padding:0 20px}
+    .oblab-page .btn{height:38px;padding:0 18px;border-radius:11px;font-weight:600;font-size:13px;color:#fff;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.13);transition:background .15s}
+    .oblab-page .btn:hover{background:rgba(255,255,255,.12)}
+    .oblab-page .mb{width:38px;height:38px;flex:none;padding:0;border-radius:9px;border:1px solid var(--bd);background:rgba(255,255,255,.06);color:#F87171;display:grid;place-items:center}
+    .oblab-page .chip{height:32px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:#C9C7DD;font-size:12.5px}
+    .oblab-page .chip:hover{border-color:rgba(255,255,255,.18)}
+    .oblab-page .pf{font-size:12px;font-weight:600;padding:3px 10px;border-radius:10px;background:rgba(255,255,255,.08);white-space:nowrap}
+    .oblab-page .cols{display:grid;grid-template-columns:320px minmax(0,1fr);gap:16px;align-items:start}
+    .oblab-page .field{display:flex;flex-direction:column;gap:8px;min-width:0;margin-bottom:18px}
+    .oblab-page .field>label{font-size:11.5px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;color:#B9B7CE}
+    .oblab-page .np-in{width:100%;height:48px;padding:0 16px;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:rgba(255,255,255,.045);color:var(--tx);font-size:14.5px;outline:none;transition:border-color .15s,box-shadow .15s}
+    .oblab-page .np-in:focus{border-color:rgba(34,211,238,.55);box-shadow:0 0 0 3px rgba(34,211,238,.12)}
+    .oblab-page .selw{position:relative}.oblab-page .selw select{appearance:none;-webkit-appearance:none;padding-right:44px;cursor:pointer}
+    .oblab-page .selw select option,.oblab-page .selw select optgroup{background:#1A1830;color:var(--tx)}
+    .oblab-page .selw .ico{position:absolute;right:15px;top:50%;transform:translateY(-50%);display:flex;color:#8E8CA6;pointer-events:none}
+    .oblab-page .drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;border-radius:16px;border:1px dashed rgba(255,255,255,.13);background:rgba(255,255,255,.012);color:#9C97AC;font-size:12.5px;cursor:pointer;transition:.16s;padding:18px}
+    .oblab-page .drop:hover{color:#D5D0E3;border-color:rgba(167,139,250,.4);background:rgba(167,139,250,.05)}
+    .oblab-page .drop b{color:#D5D0E3;font-weight:500;font-size:13.5px}
+    .oblab-page .imgbox{height:150px;background-size:cover;background-position:center}
+    .oblab-page .rowi{display:flex;align-items:center;gap:12px;padding:6px 12px;border-radius:12px;background:rgba(255,255,255,.04)}
+    .oblab-page .rowi .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .oblab-page .rowi .n small{display:block;color:var(--mu);font-size:11.5px}
+    .oblab-page .mi{width:44px;height:44px;border-radius:12px;flex:none;display:grid;place-items:center;font:700 16px Sora,sans-serif;color:rgba(255,255,255,.85)}
+    .oblab-page .list{display:flex;flex-direction:column;gap:8px;max-height:430px;overflow:auto}
+    .oblab-page .grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:18px;align-items:end}
+    .oblab-page .grid4 .field{margin-bottom:0}
+    .oblab-page .note{display:flex;align-items:flex-start;gap:10px;padding:12px 14px;border:1px solid rgba(139,92,246,.22);border-radius:12px;background:rgba(139,92,246,.075);font-size:12.5px;line-height:1.55;color:#BEBBD6}
+    .oblab-page .note svg{flex:none;margin-top:2px;color:#A78BFA}
+    .oblab-page .alert{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:16px 20px;border-color:rgba(251,191,36,.45)}
+    .oblab-page .strip{display:flex;flex-wrap:wrap;border:1px solid rgba(255,255,255,.07);border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.028),rgba(255,255,255,.012));overflow:hidden}
+    .oblab-page .stat{padding:13px 20px;border-left:1px solid rgba(255,255,255,.05)}.oblab-page .stat:first-child{border:0}
+    .oblab-page .stat b{display:block;font-size:14px;font-weight:600}.oblab-page .stat small{font-size:11px;color:var(--mu)}
+    .oblab-page .pcard{display:flex;align-items:center;gap:13px;padding:13px;border:1px solid rgba(255,255,255,.07);border-radius:16px;background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012))}
+    .oblab-page .slot{width:64px;height:64px;border-radius:14px;flex:none}
+    .oblab-page .pinfo{flex:1;min-width:0}.oblab-page .pinfo b{display:block;font-size:14px}.oblab-page .pinfo span{font-size:11.5px;color:var(--mu)}
+    .oblab-msg{padding:12px 14px;border-radius:12px;font-size:13px;border:1px solid transparent}
+    .oblab-msg.ok{background:rgba(52,211,153,.08);color:#CFFAE5;border-color:rgba(52,211,153,.18)}
+    .oblab-msg.bad{background:rgba(251,113,133,.08);color:#FFD7DE;border-color:rgba(251,113,133,.18)}
+    @media(max-width:980px){.oblab-page .cols{grid-template-columns:1fr}}
 
 </style>
 </svelte:head>

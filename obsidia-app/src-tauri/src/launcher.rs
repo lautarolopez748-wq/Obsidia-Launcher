@@ -898,8 +898,11 @@ pub struct BuildCommand {
 pub fn build_command(java: &str, args: Vec<String>, game_dir: &Path) -> BuildCommand {
     let mut args = args;
     // Asegurar que --gameDir apunte al directorio de la instancia.
-    if !args.iter().any(|a| a.starts_with("--gameDir")) {
-        args.push(format!("--gameDir {}", game_dir.display()));
+    // Van como dos argumentos separados para que las rutas con espacios
+    // lleguen intactas al proceso (con uno solo, Java ve un valor partido).
+    if !args.iter().any(|a| a == "--gameDir" || a.starts_with("--gameDir=")) {
+        args.push("--gameDir".to_string());
+        args.push(game_dir.to_string_lossy().into_owned());
     }
     BuildCommand {
         java: java.to_string(),
@@ -1297,22 +1300,35 @@ mod tests {
     #[test]
     fn build_command_game_dir_y_cwd() {
         let gd1 = std::path::PathBuf::from("C:/inst/A");
-        let gd2 = std::path::PathBuf::from("C:/inst/B");
+        let gd2 = std::path::PathBuf::from("C:/inst/Con Espacios");
         let c1 = build_command("java", vec!["--version".into()], &gd1);
         let c2 = build_command("java", vec!["--version".into()], &gd2);
         assert_eq!(c1.cwd, gd1);
         assert_eq!(c2.cwd, gd2);
-        assert!(
-            c1.args
-                .iter()
-                .any(|a| a.contains("--gameDir") && a.contains("inst/A"))
-        );
-        assert!(
-            c2.args
-                .iter()
-                .any(|a| a.contains("--gameDir") && a.contains("inst/B"))
-        );
+        // --gameDir y la ruta deben ser dos argumentos separados.
+        assert_eq!(c1.args[1], "--gameDir");
+        assert_eq!(c1.args[2], "C:/inst/A");
+        assert_eq!(c2.args[1], "--gameDir");
+        assert_eq!(c2.args[2], "C:/inst/Con Espacios");
         assert_ne!(c1, c2);
+        // Si ya viene --gameDir no se duplica.
+        let c3 = build_command(
+            "java",
+            vec![
+                "--gameDir".into(),
+                "C:/inst/X".into(),
+                "--version".into(),
+            ],
+            &gd1,
+        );
+        assert_eq!(c3.args.iter().filter(|a| *a == "--gameDir").count(), 1);
+        assert_eq!(c3.args.len(), 3);
+        let c4 = build_command(
+            "java",
+            vec!["--gameDir=C:/inst/Y".into()],
+            &gd1,
+        );
+        assert_eq!(c4.args.len(), 1);
     }
 
     #[test]

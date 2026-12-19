@@ -877,7 +877,7 @@ mod tests {
     use sha1::{Digest as Sha1DigestTrait, Sha1 as Sha1HasherTrait};
     use std::collections::HashSet;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::io::AsyncWriteExt;
 
     fn compute_sha1(data: &[u8]) -> String {
@@ -985,6 +985,7 @@ mod tests {
 
         let client = make_test_client();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let completed = AtomicUsize::new(0);
 
         let result = download_file(
             &client,
@@ -996,6 +997,7 @@ mod tests {
             None,
             "mod.jar",
             "test-instance",
+            &completed,
             1,
             &cancelled,
         )
@@ -1029,6 +1031,7 @@ mod tests {
 
         let client = make_test_client();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let completed = AtomicUsize::new(0);
 
         let result = download_file(
             &client,
@@ -1040,6 +1043,7 @@ mod tests {
             None,
             "mod.jar",
             "test-instance",
+            &completed,
             1,
             &cancelled,
         )
@@ -1073,6 +1077,7 @@ mod tests {
 
         let client = make_test_client();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let completed = AtomicUsize::new(0);
 
         let result = download_file(
             &client,
@@ -1084,6 +1089,7 @@ mod tests {
             None,
             "mod.jar",
             "test-instance",
+            &completed,
             1,
             &cancelled,
         )
@@ -1114,6 +1120,7 @@ mod tests {
 
         let client = make_test_client();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let completed = AtomicUsize::new(0);
 
         // Declarar un tamaño mayor al real
         let result = download_file(
@@ -1126,6 +1133,7 @@ mod tests {
             None,
             "mod.jar",
             "test-instance",
+            &completed,
             1,
             &cancelled,
         )
@@ -1152,6 +1160,7 @@ mod tests {
 
         let client = make_test_client();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let completed = AtomicUsize::new(0);
 
         let result = download_file(
             &client,
@@ -1163,6 +1172,7 @@ mod tests {
             None,
             "mod.jar",
             "test-instance",
+            &completed,
             1,
             &cancelled,
         )
@@ -1190,6 +1200,7 @@ mod tests {
 
         let client = make_test_client();
         let cancelled = Arc::new(AtomicBool::new(true)); // ya cancelada
+        let completed = AtomicUsize::new(0);
 
         let result = download_file(
             &client,
@@ -1201,6 +1212,7 @@ mod tests {
             None,
             "mod.jar",
             "test-instance",
+            &completed,
             1,
             &cancelled,
         )
@@ -1237,6 +1249,7 @@ mod tests {
 
         let client = make_test_client();
         let cancelled = Arc::new(AtomicBool::new(false));
+        let completed = AtomicUsize::new(0);
 
         let result = download_file(
             &client,
@@ -1248,6 +1261,7 @@ mod tests {
             None,
             "mod.jar",
             "test-instance",
+            &completed,
             1,
             &cancelled,
         )

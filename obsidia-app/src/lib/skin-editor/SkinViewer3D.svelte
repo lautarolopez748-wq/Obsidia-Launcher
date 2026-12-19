@@ -6,6 +6,9 @@
   import * as skinview3d from 'skinview3d';
   import {
     CanvasTexture,
+    EdgesGeometry,
+    LineBasicMaterial,
+    LineSegments,
     MOUSE,
     NearestFilter,
     Raycaster,
@@ -59,6 +62,8 @@
   let containerEl: HTMLDivElement | null = null;
   let canvasEl: HTMLCanvasElement | null = null;
   let viewerInstance: skinview3d.SkinViewer | null = null;
+  // Reconstruye el wireframe guía tras un cambio de modelo (brazos classic/slim).
+  let refreshGuidesExternal: (() => void) | null = null;
 
   // Visibilidad anatómica independiente de las capas de skin. Solo cambia
   // el flag visible del BodyPart: geometría, textura y mallas se conservan.
@@ -173,45 +178,10 @@
   const MAX_STROKE_JUMP = 10;
 
   // Dibuja la textura de prueba 64×64 en el canvas interno (no visible).
-  function drawTestSkin(ctx: CanvasRenderingContext2D) {
+  function drawBlankSkin(ctx: CanvasRenderingContext2D) {
+    // Textura vacía: todo alfa 0. El personaje se ve como silueta en el
+    // visor y cada píxel pintado aparece sobre el fondo. Estilo Skindex.
     ctx.clearRect(0, 0, SKIN_SIZE, SKIN_SIZE);
-
-    // Cabeza (8×8 en 8,8)
-    ctx.fillStyle = '#ff5555';
-    ctx.fillRect(8, 8, 8, 8);
-    // Sombrero / capa externa cabeza
-    ctx.fillStyle = '#ff8888';
-    ctx.fillRect(32, 0, 32, 16);
-
-    // Cuerpo (8×12 en 16,20)
-    ctx.fillStyle = '#55ff55';
-    ctx.fillRect(16, 20, 8, 12);
-    // Chaqueta / capa externa cuerpo
-    ctx.fillStyle = '#88ff88';
-    ctx.fillRect(16, 32, 24, 16);
-
-    // Brazos (4×12)
-    ctx.fillStyle = '#5555ff';
-    ctx.fillRect(40, 16, 4, 12);
-    ctx.fillRect(0, 16, 4, 12);
-    ctx.fillStyle = '#8888ff';
-    ctx.fillRect(40, 32, 16, 16); // Manga derecha exterior
-    ctx.fillStyle = '#ff88ff';
-    ctx.fillRect(48, 48, 16, 16); // Manga izquierda exterior
-
-    // Piernas (4×12)
-    ctx.fillStyle = '#5555ff';
-    ctx.fillRect(16, 48, 4, 12);
-    ctx.fillRect(0, 48, 4, 12);
-    ctx.fillStyle = '#ffff88';
-    ctx.fillRect(0, 32, 16, 16); // Pantalón derecho exterior
-    ctx.fillStyle = '#88ffff';
-    ctx.fillRect(0, 48, 16, 16); // Pantalón izquierdo exterior
-
-    // Ojos
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(10, 10, 1, 1);
-    ctx.fillRect(14, 10, 1, 1);
   }
 
   onMount(() => {
@@ -291,7 +261,7 @@
     skinCanvas.width = SKIN_SIZE;
     skinCanvas.height = SKIN_SIZE;
     const skinCtx = skinCanvas.getContext('2d', { willReadFrequently: true })!;
-    drawTestSkin(skinCtx);
+    drawBlankSkin(skinCtx);
 
     const skinImage = skinCtx.getImageData(0, 0, SKIN_SIZE, SKIN_SIZE);
 
@@ -338,6 +308,29 @@
         return partId ? bodyParts[partId] : true;
       });
     }
+
+    // ---- contorno guía ----
+    // La skin inicial es vacía (alfa 0) y el material descarta esos fragmentos:
+    // sin guía el personaje sería invisible y no se podría apuntar al pintar.
+    // Un wireframe tenue sobre las mallas interiores muestra la silueta; no
+    // participa del raycasting ni se exporta con la skin.
+    const guideMat = new LineBasicMaterial({ color: 0x8a849e, transparent: true, opacity: 0.35 });
+    const guideLines: LineSegments[] = [];
+    function refreshGuides() {
+      for (const g of guideLines) {
+        g.parent?.remove(g);
+        g.geometry.dispose();
+      }
+      guideLines.length = 0;
+      for (const mesh of innerMeshes) {
+        const edges = new LineSegments(new EdgesGeometry(mesh.geometry, 20), guideMat);
+        edges.raycast = () => {};
+        mesh.add(edges);
+        guideLines.push(edges);
+      }
+    }
+    refreshGuides();
+    refreshGuidesExternal = refreshGuides;
 
     function layerIsVisible(): boolean {
       return activeLayer === 'inner' ? baseLayer : outerLayer;
@@ -1145,6 +1138,8 @@
 
       viewer.playerObject.skin.map = null;
       skinTexture.dispose();
+      guideMat.dispose();
+      refreshGuidesExternal = null;
       viewer.dispose();
     };
   });
@@ -1164,6 +1159,8 @@
   $effect(() => {
     if (viewerInstance) {
       viewerInstance.playerObject.skin.modelType = model === 'slim' ? 'slim' : 'default';
+      // Los brazos cambian de geometría entre Classic y Slim: rehacer la guía.
+      refreshGuidesExternal?.();
     }
   });
 </script>

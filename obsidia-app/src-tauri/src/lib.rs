@@ -1,5 +1,6 @@
 mod auth;
 mod content;
+mod playtime;
 mod dependencies;
 mod fsx;
 mod instances;
@@ -8,6 +9,7 @@ mod loader_version;
 mod modpack_manager;
 mod mrpack;
 mod mrpack_install;
+mod oblab;
 mod options;
 mod packs;
 mod paths;
@@ -189,7 +191,7 @@ pub(crate) fn install_progress(
 /// Descarga con streaming, acumulando en `Vec<u8>`, calculando SHA-1
 /// incremental y emitiendo `install-progress` (stage "downloading") como
 /// máximo cada 100 ms o cada 5 %. Si hay `expected_sha1`, lo compara al final.
-async fn download_with_progress(
+pub(crate) async fn download_with_progress(
     client: &reqwest::Client,
     url: &str,
     expected_sha1: Option<&str>,
@@ -1569,11 +1571,23 @@ async fn launch_instance_inner(
     let app_for_spawn = app.clone();
     let on_spawn_id = id.clone();
 
+    let paths_for_close = paths.clone();
+    let id_for_playtime = id.clone();
+    let started_at = now_string().parse::<u64>().unwrap_or_else(|_| {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    });
+    let _ = playtime::session_started(&paths, &id, started_at);
+
     let on_close: Box<dyn FnOnce(u32) + Send + 'static> = Box::new(move |pid: u32| {
         if let Some(state) = app_for_close.try_state::<launcher::RunningInstances>() {
             // Liberar solo si el PID coincide (o si la reserva era 0).
             let _ = state.release_if_matches(&id_for_close, pid);
         }
+        let ended = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let _ = playtime::session_ended(&paths_for_close, &id_for_playtime, ended);
     });
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1884,6 +1898,7 @@ pub struct ServerEntry {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
 pub struct AppSettings {
     pub ram: String,
     pub java_path: Option<String>,
@@ -2233,8 +2248,29 @@ async fn fetch_project_icon(client: &reqwest::Client, slug: &str) -> Option<Stri
         .map(str::to_string)
 }
 
+/// Arma el mapa `slug/id -> icon_url` a partir de la respuesta de Modrinth.
+///
+/// El índice de contenido identifica los proyectos por `slug` (raíz y packs)
+/// y, en dependencias resueltas por `project_id`, por ese mismo id; por eso se
+/// registran ambas claves.
+fn icons_from_projects(projects: &[serde_json::Value]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for p in projects {
+        let Some(icon) = p.get("icon_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(slug) = p.get("slug").and_then(|v| v.as_str()) {
+            out.insert(slug.to_string(), icon.to_string());
+        }
+        if let Some(id) = p.get("id").and_then(|v| v.as_str()) {
+            out.insert(id.to_string(), icon.to_string());
+        }
+    }
+    out
+}
+
 /// Consulta iconos de varios proyectos en una sola llamada a Modrinth.
-/// Devuelve un mapa slug -> icon_url para los proyectos que lo tengan.
+/// Devuelve un mapa slug/id -> icon_url para los proyectos que lo tengan.
 async fn fetch_project_icons_batch(
     client: &reqwest::Client,
     slugs: &[String],
@@ -2252,15 +2288,7 @@ async fn fetch_project_icons_batch(
         .error_for_status()
         .map_err(|e| e.to_string())?;
     let projects: Vec<serde_json::Value> = resp.json().await.map_err(|e| e.to_string())?;
-    let mut out = HashMap::new();
-    for p in projects {
-        if let Some(id) = p.get("id").and_then(|v| v.as_str())
-            && let Some(icon) = p.get("icon_url").and_then(|v| v.as_str())
-        {
-            out.insert(id.to_string(), icon.to_string());
-        }
-    }
-    Ok(out)
+    Ok(icons_from_projects(&projects))
 }
 
 pub(crate) fn http() -> Result<reqwest::Client, String> {
@@ -2291,7 +2319,14 @@ where
         .map_err(|e| e.to_string())?
 }
 
-/// Busca proyectos en Modrinth (`project_type`: mod, shader o resourcepack).
+/// Busca proyectos en Modrinth.
+///
+/// Estrategia mejorada:
+/// 1. Intenta búsqueda con facets (project_type incluido, category/version/loader opcionales).
+/// 2. Si los resultados son escasos (< 3), hace fallback a búsqueda sin facets (solo query texto).
+/// 3. Si aún no hay resultados y el query parece un slug (lowercase, guiones, sin mayúsculas),
+///    intenta búsqueda directa por `/v2/project/{slug}`.
+/// 4. Devuelve como máximo 50 resultados.
 async fn search_modrinth(
     query: String,
     project_type: &str,
@@ -2299,7 +2334,8 @@ async fn search_modrinth(
     version: Option<&str>,
     loader: Option<&str>,
 ) -> Result<Vec<ModResult>, String> {
-    let facets = {
+    // --- Intento 1: búsqueda con facets ---
+    let facets1 = {
         let mut groups = vec![format!("[\"project_type:{}\"]", project_type)];
         if let Some(cat) = category {
             groups.push(format!("[\"categories:{}\"]", cat));
@@ -2312,37 +2348,107 @@ async fn search_modrinth(
         }
         format!("[{}]", groups.join(", "))
     };
-    let resp = http()?
+
+    let resp1 = http()?
         .get("https://api.modrinth.com/v2/search")
         .query(&[
             ("query", query.as_str()),
-            ("facets", facets.as_str()),
+            ("facets", facets1.as_str()),
             ("limit", "50"),
             ("index", "downloads"),
         ])
         .send()
         .await
-        .map_err(|e| e.to_string())?;
-    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    let text = |h: &serde_json::Value, k: &str| {
-        h.get(k).and_then(|s| s.as_str()).unwrap_or("").to_string()
-    };
-    let mut out = Vec::new();
-    if let Some(hits) = json.get("hits").and_then(|h| h.as_array()) {
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| format!("Modrinth respondió con error en la búsqueda: {e}"))?;
+    let json1: serde_json::Value = resp1.json().await.map_err(|e| e.to_string())?;
+    let mut out1 = Vec::new();
+    if let Some(hits) = json1.get("hits").and_then(|h| h.as_array()) {
         for h in hits {
-            out.push(ModResult {
-                slug: text(h, "slug"),
-                title: text(h, "title"),
-                description: text(h, "description"),
+            out1.push(ModResult {
+                slug: json_value_str(h, "slug"),
+                title: json_value_str(h, "title"),
+                description: json_value_str(h, "description"),
                 downloads: h.get("downloads").and_then(|d| d.as_u64()).unwrap_or(0),
-                icon_url: h
-                    .get("icon_url")
-                    .and_then(|v| v.as_str())
-                    .map(|x| x.to_string()),
+                icon_url: h.get("icon_url").and_then(|v| v.as_str()).map(|x| x.to_string()),
             });
         }
     }
-    Ok(out)
+
+    // --- Fallback 1: si pocos resultados (< 3), buscar sin facets ---
+    let mut out = if out1.len() < 3 {
+        let resp2 = http()?
+            .get("https://api.modrinth.com/v2/search")
+            .query(&[
+                ("query", query.as_str()),
+                ("facets", "[]"),
+                ("limit", "50"),
+                ("index", "downloads"),
+            ])
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| format!("Modrinth respondió con error en la búsqueda: {e}"))?;
+        let json2: serde_json::Value = resp2.json().await.map_err(|e| e.to_string())?;
+        let mut out2 = Vec::new();
+        if let Some(hits) = json2.get("hits").and_then(|h| h.as_array()) {
+            for h in hits {
+                out2.push(ModResult {
+                    slug: json_value_str(h, "slug"),
+                    title: json_value_str(h, "title"),
+                    description: json_value_str(h, "description"),
+                    downloads: h.get("downloads").and_then(|d| d.as_u64()).unwrap_or(0),
+                    icon_url: h.get("icon_url").and_then(|v| v.as_str()).map(|x| x.to_string()),
+                });
+            }
+        }
+        out2
+    } else {
+        out1
+    };
+
+    // --- Fallback 2: si aún sin resultados y query parece un slug, búsqueda directa por proyecto ---
+    if out.is_empty() && plausible_slug(&query) {
+        let resp3 = http()?
+            .get(format!("https://api.modrinth.com/v2/project/{}", query))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| format!("Modrinth project lookup error: {e}"))?;
+        let json3: serde_json::Value = resp3.json().await.map_err(|e| e.to_string())?;
+        out.push(ModResult {
+            slug: json_value_str(&json3, "slug"),
+            title: json_value_str(&json3, "title"),
+            description: json_value_str(&json3, "description"),
+            downloads: json3.get("downloads").and_then(|d| d.as_u64()).unwrap_or(0),
+            icon_url: json3.get("icon").and_then(|v| v.as_str()).map(|x| x.to_string()),
+        });
+        if out[0].slug == query {
+            Ok(out)
+        } else {
+            Ok(Vec::new())
+        }
+    } else {
+        Ok(out)
+    }
+}
+
+/// Función auxiliar: extrae string de un Value JSON, retorna "" si no existe.
+fn json_value_str(v: &serde_json::Value, key: &str) -> String {
+    v.get(key).and_then(|s| s.as_str()).unwrap_or("").to_string()
+}
+
+/// Determina si un query parece un slug de proyecto Modrinth plausible.
+/// Un slug es típicamente lowercase alfanumérico con guiones, sin mayúsculas ni espacios.
+fn plausible_slug(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    if lower.len() < 3 {
+        return false;
+    }
+    !lower.chars().any(|c| !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '-')
 }
 
 #[tauri::command]
@@ -3467,7 +3573,12 @@ async fn download_project_file(
     if let Some(v) = mc_version {
         req = req.query(&[("game_versions", format!("[\"{v}\"]"))]);
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| format!("Modrinth respondió con error: {e}"))?;
     let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
     let versions = json.as_array().ok_or("Modrinth no devolvió versiones")?;
     let v = pick_version(versions).ok_or("No hay una versión compatible")?;
@@ -3496,13 +3607,13 @@ async fn download_project_file(
         _ => return Err("Nombre de archivo sospechoso".to_string()),
     }
 
-    let (bytes, _dl_sha1) =
-        download_with_progress(&client, &file_url, None, app, slug, instance).await?;
-
+    // El hash esperado se valida durante la descarga (antes de escribir nada).
     let sha1 = file
         .get("hashes")
         .and_then(|h| h.get("sha1"))
         .and_then(|h| h.as_str());
+    let (bytes, dl_sha1) =
+        download_with_progress(&client, &file_url, sha1, app, slug, instance).await?;
 
     let version_id = v
         .get("id")
@@ -3524,7 +3635,7 @@ async fn download_project_file(
             .map(str::to_string),
         version_id: version_id.to_string(),
         filename: filename.to_string(),
-        sha1: sha1.map(String::from),
+        sha1: sha1.map(String::from).or(Some(dl_sha1)),
         loader: None,
         mc_version: mc_version.map(String::from),
         icon_url: None,
@@ -3600,18 +3711,12 @@ async fn download_project_file(
 }
 
 #[tauri::command]
-fn get_block_texture(
+async fn get_block_texture(
     paths: tauri::State<'_, Paths>,
     block: String,
     version: Option<String>,
 ) -> Result<String, String> {
-    let texture_name = match block.as_str() {
-        "stone" => "stone",
-        "dirt" => "dirt",
-        "grass" => "grass_block_top",
-        "oak" => "oak_planks",
-        _ => return Err("Bloque no soportado".to_string()),
-    };
+    let entry_name = block_texture_entry(&block)?;
     let ver = version.unwrap_or_default();
     if ver.trim().is_empty() {
         return Err("Version no disponible".to_string());
@@ -3622,7 +3727,6 @@ fn get_block_texture(
     }
     let file = fs::File::open(&jar).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-    let entry_name = format!("assets/minecraft/textures/block/{}.png", texture_name);
     let mut entry = archive.by_name(&entry_name).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     use std::io::Read;
@@ -3653,18 +3757,25 @@ fn get_total_ram() -> Result<u64, String> {
     Ok(16)
 }
 
-#[tauri::command]
+/// Serializa las operaciones de `servers.json` (leer-modificar-escribir):
+/// como los comandos corren en el runtime async, dos llamadas podrían
+/// solaparse y perder una actualización.
+static SERVERS_LOCK: Mutex<()> = Mutex::new(());
+
+#[tauri::command(async)]
 fn get_servers(paths: tauri::State<'_, Paths>) -> Result<Vec<ServerEntry>, String> {
+    let _guard = SERVERS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     read_json_list(&paths.servers_file())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_server(
     paths: tauri::State<'_, Paths>,
     name: String,
     address: String,
     version: Option<String>,
 ) -> Result<(), String> {
+    let _guard = SERVERS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = paths.servers_file();
     let mut servers = read_json_list::<ServerEntry>(&path)?;
     // Misma dirección = se actualiza la entrada en vez de duplicarla.
@@ -3681,46 +3792,246 @@ fn save_server(
     write_json_list(&path, &servers)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_server(paths: tauri::State<'_, Paths>, address: String) -> Result<(), String> {
+    let _guard = SERVERS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = paths.servers_file();
     let mut servers = read_json_list::<ServerEntry>(&path)?;
     servers.retain(|s| s.address != address);
     write_json_list(&path, &servers)
 }
 
+/// Resuelve el nombre de textura de un bloque. Acepta los alias históricos y,
+/// para el resto, cualquier id de textura válido bajo `textures/block/`.
+fn block_texture_entry(block: &str) -> Result<String, String> {
+    let name = match block {
+        "stone" => "stone",
+        "dirt" => "dirt",
+        "grass" | "grass_block" => "grass_block_top",
+        "oak" | "oak_planks" => "oak_planks",
+        "cobblestone" => "cobblestone",
+        "sand" => "sand",
+        "gravel" => "gravel",
+        "oak_log" => "oak_log",
+        "glass" => "glass",
+        "bricks" | "brick" => "bricks",
+        "snow" | "snow_block" => "snow",
+        "netherrack" => "netherrack",
+        "obsidian" => "obsidian",
+        "stone_bricks" => "stone_bricks",
+        "deepslate" => "deepslate",
+        "iron_block" => "iron_block",
+        "diamond_block" => "diamond_block",
+        other => {
+            if other.is_empty()
+                || !other
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            {
+                return Err("Bloque no soportado".to_string());
+            }
+            other
+        }
+    };
+    Ok(format!("assets/minecraft/textures/block/{name}.png"))
+}
+
+/// Ping real de Minecraft (Server List Ping): handshake + status request y
+/// lectura del JSON de estado. Solo informa "online" si el servidor responde
+/// el paquete de estado; un puerto TCP abierto que no habla el protocolo falla.
+fn ping_minecraft(address: &str) -> Result<String, String> {
+    use std::io::Write;
+    use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+    let (host, port) = parse_server_address(address)?;
+    let addrs: Vec<SocketAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("dirección inválida: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err("no se pudo resolver la dirección".to_string());
+    }
+
+    let start = Instant::now();
+    let mut last_err = String::from("offline: no se pudo conectar");
+    let mut stream = None;
+    for addr in &addrs {
+        match TcpStream::connect_timeout(addr, PING_TIMEOUT) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last_err = format!("offline: {e}"),
+        }
+    }
+    let mut stream = stream.ok_or(last_err)?;
+    stream
+        .set_read_timeout(Some(PING_TIMEOUT))
+        .map_err(|e| format!("offline: {e}"))?;
+    stream
+        .set_write_timeout(Some(PING_TIMEOUT))
+        .map_err(|e| format!("offline: {e}"))?;
+
+    let request = build_status_request(&host, port);
+    stream
+        .write_all(&request)
+        .map_err(|e| format!("offline: {e}"))?;
+    stream.flush().map_err(|e| format!("offline: {e}"))?;
+    let _status = read_status_response(&mut stream)
+        .map_err(|e| format!("no es un servidor de Minecraft (o no responde): {e}"))?;
+    Ok(format!("online ({} ms)", start.elapsed().as_millis()))
+}
+
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PING_PACKET: usize = 2 * 1024 * 1024;
+
+fn write_varint(out: &mut Vec<u8>, value: i32) {
+    let mut v = value as u32;
+    loop {
+        if v & !0x7F == 0 {
+            out.push(v as u8);
+            return;
+        }
+        out.push(((v & 0x7F) as u8) | 0x80);
+        v >>= 7;
+    }
+}
+
+fn read_varint<R: std::io::Read>(reader: &mut R) -> Result<i32, String> {
+    let mut result: u32 = 0;
+    let mut shift = 0u32;
+    loop {
+        let mut byte = [0u8; 1];
+        reader
+            .read_exact(&mut byte)
+            .map_err(|e| format!("conexión cerrada leyendo VarInt: {e}"))?;
+        result |= ((byte[0] & 0x7F) as u32) << shift;
+        if byte[0] & 0x80 == 0 {
+            return Ok(result as i32);
+        }
+        shift += 7;
+        if shift >= 35 {
+            return Err("VarInt demasiado largo".to_string());
+        }
+    }
+}
+
+/// Separa `host[:puerto]` (puerto 25565 por defecto) aceptando IPv6 entre corchetes.
+fn parse_server_address(address: &str) -> Result<(String, u16), String> {
+    let address = address.trim();
+    if address.is_empty() {
+        return Err("dirección vacía".to_string());
+    }
+    let (host, port) = if let Some(rest) = address.strip_prefix('[') {
+        let close = rest.find(']').ok_or("dirección IPv6 sin cerrar")?;
+        let host = &rest[..close];
+        let after = &rest[close + 1..];
+        let port = if let Some(p) = after.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| format!("puerto inválido: {p}"))?
+        } else if after.is_empty() {
+            25565
+        } else {
+            return Err("dirección inválida".to_string());
+        };
+        (host, port)
+    } else if let Some((h, p)) = address.rsplit_once(':')
+        && !h.contains(':')
+    {
+        let port = p
+            .parse::<u16>()
+            .map_err(|_| format!("puerto inválido: {p}"))?;
+        (h, port)
+    } else {
+        // Host sin puerto (incluye IPv6 sin corchetes: se usa 25565).
+        (address, 25565)
+    };
+    if host.trim().is_empty() {
+        return Err("dirección inválida".to_string());
+    }
+    Ok((host.to_string(), port))
+}
+
+/// Arma el paquete Handshake (next state = status) seguido de Status Request.
+fn build_status_request(host: &str, port: u16) -> Vec<u8> {
+    let mut packet = Vec::new();
+    write_varint(&mut packet, 0x00); // packet id: handshake
+    write_varint(&mut packet, -1); // protocol version genérica para status
+    let host_bytes = host.as_bytes();
+    write_varint(&mut packet, host_bytes.len() as i32);
+    packet.extend_from_slice(host_bytes);
+    packet.extend_from_slice(&port.to_be_bytes());
+    write_varint(&mut packet, 1); // next state: status
+
+    let mut out = Vec::new();
+    write_varint(&mut out, packet.len() as i32);
+    out.extend_from_slice(&packet);
+    // Status Request: longitud 1, packet id 0x00.
+    write_varint(&mut out, 1);
+    write_varint(&mut out, 0x00);
+    out
+}
+
+/// Lee la respuesta de estado y valida que sea un Status Response con JSON.
+fn read_status_response<R: std::io::Read>(reader: &mut R) -> Result<serde_json::Value, String> {
+    let length = read_varint(reader)?;
+    if length <= 0 || length as usize > MAX_PING_PACKET {
+        return Err(format!("respuesta de estado inválida (largo {length})"));
+    }
+    let mut payload = vec![0u8; length as usize];
+    reader
+        .read_exact(&mut payload)
+        .map_err(|e| format!("conexión cerrada leyendo respuesta: {e}"))?;
+    let mut cursor = std::io::Cursor::new(payload.as_slice());
+    let packet_id = read_varint(&mut cursor)?;
+    if packet_id != 0x00 {
+        return Err(format!(
+            "paquete inesperado (id {packet_id}): no parece un servidor de Minecraft"
+        ));
+    }
+    let json_len = read_varint(&mut cursor)?;
+    if json_len < 0 {
+        return Err("longitud de estado inválida".to_string());
+    }
+    let start = cursor.position() as usize;
+    let end = start
+        .checked_add(json_len as usize)
+        .filter(|e| *e <= payload.len())
+        .ok_or("longitud de estado inválida")?;
+    let json: serde_json::Value = serde_json::from_slice(&payload[start..end])
+        .map_err(|e| format!("respuesta de estado no es JSON válido: {e}"))?;
+    if !json.is_object() {
+        return Err("respuesta de estado inesperada".to_string());
+    }
+    Ok(json)
+}
+
 /// Acepta `host`, `host:puerto` o `ip:puerto` (puerto 25565 por defecto).
 #[tauri::command(async)]
 fn ping_server(address: String) -> Result<String, String> {
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Instant;
-    let address = address.trim();
-    let with_port = if address.contains(':') {
-        address.to_string()
-    } else {
-        format!("{address}:25565")
-    };
-    let sock = with_port
-        .to_socket_addrs()
-        .map_err(|e| format!("dirección inválida: {e}"))?
-        .next()
-        .ok_or("no se pudo resolver la dirección")?;
-    let start = Instant::now();
-    match TcpStream::connect_timeout(&sock, Duration::from_secs(5)) {
-        Ok(_) => Ok(format!("online ({} ms)", start.elapsed().as_millis())),
-        Err(e) => Err(format!("offline: {e}")),
+    ping_minecraft(&address)
+}
+
+/// Lee `settings.json`. Si está dañado no lo pisa ni lo reemplaza en silencio:
+/// guarda una copia `.bak` y devuelve error, igual que `read_json_list`.
+fn load_settings_file(path: &Path) -> Result<AppSettings, String> {
+    if !path.exists() {
+        return Ok(AppSettings::default());
     }
+    let data = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&data).map_err(|e| {
+        let backup = path.with_extension("json.bak");
+        let _ = fs::copy(path, &backup);
+        format!(
+            "{} está dañado ({e}). Guardó una copia en {} y no lo toqué.",
+            path.display(),
+            backup.display()
+        )
+    })
 }
 
 #[tauri::command(async)]
 fn get_settings(paths: tauri::State<'_, Paths>) -> Result<AppSettings, String> {
-    let path = paths.settings_file();
-    if !path.exists() {
-        return Ok(AppSettings::default());
-    }
-    let data = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let settings: AppSettings = serde_json::from_str(&data).unwrap_or_default();
-    Ok(settings)
+    load_settings_file(&paths.settings_file())
 }
 
 #[tauri::command(async)]
@@ -3769,6 +4080,217 @@ fn get_migration_preserved_saves() -> Vec<String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+
+#[tauri::command]
+fn oblab_scan(paths: tauri::State<'_, crate::paths::Paths>) -> Result<Vec<oblab::OblabInstance>, String> {
+    oblab::scan_instances(paths.inner())
+}
+
+#[tauri::command]
+fn oblab_list_mods(
+    paths: tauri::State<'_, crate::paths::Paths>,
+    instance: String,
+) -> Result<Vec<oblab::OblabMod>, String> {
+    oblab::instance_mods(paths.inner(), &instance)
+}
+
+#[tauri::command]
+fn oblab_pick_pack(app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog()
+        .file()
+        .add_filter("Modpack", &["oblab", "mrpack"])
+        .blocking_pick_file()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn oblab_pick_icon(app: tauri::AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let path = app
+        .dialog()
+        .file()
+        .add_filter("Imagen", &["png"])
+        .blocking_pick_file()
+        .and_then(|p| p.into_path().ok())?;
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.len() > 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+#[tauri::command]
+fn oblab_pick_export_dest(
+    app: tauri::AppHandle,
+    name: String,
+    format: String,
+) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let fmt = if format.eq_ignore_ascii_case("mrpack") { "mrpack" } else { "oblab" };
+    let mut name = name.trim().to_string();
+    if name.is_empty() { name = "modpack".to_string(); }
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '_' }).collect();
+    let default = format!("{safe}.{fmt}");
+    app.dialog()
+        .file()
+        .add_filter("Modpack", &[fmt])
+        .set_file_name(&default)
+        .blocking_save_file()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command(async)]
+async fn oblab_mod_icons(slugs: Vec<String>) -> std::collections::HashMap<String, String> {
+    oblab::mod_icons(slugs).await
+}
+
+#[tauri::command]
+fn oblab_inspect_pack(path: String) -> Result<oblab::OblabPackInfo, String> {
+    oblab::inspect_pack(std::path::Path::new(&path))
+}
+
+#[tauri::command(async)]
+async fn oblab_export(
+    paths: tauri::State<'_, crate::paths::Paths>,
+    instance: String,
+    name: String,
+    version: Option<String>,
+    summary: Option<String>,
+    icon_data_url: Option<String>,
+    selected: Vec<String>,
+    format: String,
+    dest_path: String,
+) -> Result<oblab::OblabExportResult, String> {
+    let paths = paths.inner().clone();
+    let dest = std::path::PathBuf::from(dest_path);
+    oblab::export_pack(
+        &paths,
+        &instance,
+        &name,
+        version,
+        summary,
+        icon_data_url.as_deref(),
+        &selected,
+        &format,
+        &dest,
+    )
+    .await
+}
+
+#[tauri::command(async)]
+async fn oblab_import(
+    app: tauri::AppHandle,
+    paths: tauri::State<'_, crate::paths::Paths>,
+    path: String,
+    instance_name: String,
+) -> Result<String, String> {
+    let paths = paths.inner().clone();
+    oblab::import_pack(&app, &paths, std::path::Path::new(&path), &instance_name).await
+}
+
+#[tauri::command(async)]
+async fn oblab_check_updates(
+    paths: tauri::State<'_, crate::paths::Paths>,
+    instance: String,
+    target_mc: String,
+    target_loader: String,
+) -> Result<oblab::OblabUpdatePlan, String> {
+    let paths = paths.inner().clone();
+    oblab::check_updates(&paths, &instance, &target_mc, &target_loader).await
+}
+
+#[tauri::command(async)]
+async fn oblab_apply_update(
+    app: tauri::AppHandle,
+    paths: tauri::State<'_, crate::paths::Paths>,
+    instance: String,
+    target_mc: String,
+    target_loader: String,
+    selected: Vec<String>,
+    mode: String,
+    new_name: Option<String>,
+    icon_data_url: Option<String>,
+) -> Result<String, String> {
+    let paths = paths.inner().clone();
+    oblab::apply_update(
+        &app,
+        &paths,
+        &instance,
+        &target_mc,
+        &target_loader,
+        &selected,
+        &mode,
+        new_name.as_deref(),
+        icon_data_url.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+fn oblab_playtime(paths: tauri::State<'_, Paths>, instance: Option<String>) -> Result<Vec<playtime::PlaytimeInfo>, String> {
+    playtime::get_playtime(paths.inner(), instance.as_deref())
+}
+
+#[tauri::command(async)]
+async fn check_app_update() -> Result<Option<AppUpdateInfo>, String> {
+    // Hace fetch directo a la última release JSON de GitHub
+    let client = crate::http()?;
+    let resp = client
+        .get("https://github.com/lautarolopez748-wq/Obsidia-Launcher/releases/latest/download/latest.json")
+        .send()
+        .await
+        .map_err(|e| format!("Error de red: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("GitHub respondió con error: {e}"))?;
+    let json: serde_json::Value = resp.json().await.map_err(|e| format!("Error parseando JSON: {e}"))?;
+    let tag_name = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let name = json.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let body = json.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let version = tag_name.trim_start_matches('v').to_string();
+    // Si la versión actual (del config) es >= la remota, no hay actualización.
+    let current_version = "0.1.0"; // se podría leer del config, por ahora hardcodeado
+    // Comparación simple numérica: version mayor = actualización.
+    // Formato esperado: "x.y.z" con x,y,z números.
+    fn ver_parse(v: &str) -> (u32, u32, u32) {
+        let parts: Vec<&str> = v.split(".").collect();
+        let a: u32 = parts.first().copied().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let b: u32 = parts.get(1).copied().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let c: u32 = parts.get(2).copied().and_then(|p| p.parse().ok()).unwrap_or(0);
+        (a, b, c)
+    }
+    let (cur_a, cur_b, cur_c) = ver_parse(current_version);
+    let (rem_a, rem_b, rem_c) = ver_parse(&version);
+    let hay_update = (rem_a, rem_b, rem_c) > (cur_a, cur_b, cur_c);
+    if !hay_update {
+        return Ok(None); // Ya estás en la versión más reciente
+    }
+    Ok(Some(AppUpdateInfo {
+        release_url: json
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
+        name,
+        version,
+        body,
+    }))
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct AppUpdateInfo {
+    pub release_url: String,
+    pub name: String,
+    pub version: String,
+    pub body: String,
+}
+
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -3796,11 +4318,14 @@ pub fn run() {
                     }
                 }
             }
+            // Cerrar sesiones de tiempo de juego que quedaron abiertas por un cierre brusco.
+            playtime::recover_stale(&paths);
             app.manage(paths);
             app.manage(launcher::RunningInstances::default());
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_installed_versions,
@@ -3840,6 +4365,19 @@ pub fn run() {
             install_modpack_into_instance,
             install_modpack_from_local,
             cancel_modpack_install,
+            oblab_scan,
+            oblab_playtime,
+            check_app_update,
+            oblab_list_mods,
+            oblab_mod_icons,
+            oblab_pick_pack,
+            oblab_pick_icon,
+            oblab_pick_export_dest,
+            oblab_inspect_pack,
+            oblab_export,
+            oblab_import,
+            oblab_check_updates,
+            oblab_apply_update,
             install_mod,
             log_performance_event,
             plan_mod_dependencies,
@@ -6309,5 +6847,238 @@ mod tests {
         });
         let r: ModpackResult = serde_json::from_value(json).unwrap();
         assert_eq!(r.author, "");
+    }
+
+    #[test]
+    fn iconos_de_proyectos_se_indexan_por_slug_e_id() {
+        let projects = vec![
+            json!({"id": "AANobbMI", "slug": "sodium", "icon_url": "https://cdn/sodium.png"}),
+            json!({"id": "OTRO", "slug": "sin-icono"}),
+            json!({"id": "LIBS", "slug": "fabric-api", "icon_url": null}),
+        ];
+        let map = icons_from_projects(&projects);
+        assert_eq!(map.get("sodium").map(String::as_str), Some("https://cdn/sodium.png"));
+        assert_eq!(map.get("AANobbMI").map(String::as_str), Some("https://cdn/sodium.png"));
+        assert!(!map.contains_key("sin-icono"));
+        assert!(!map.contains_key("OTRO"));
+        assert!(!map.contains_key("fabric-api"));
+        assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn settings_danado_no_se_pisa_y_queda_respaldo() {
+        let dir = tmp_dir("settings-danado");
+        let path = dir.join("settings.json");
+        fs::write(&path, "{ esto no es json").unwrap();
+        assert!(load_settings_file(&path).is_err());
+        // El original sigue intacto y hay copia .bak para recuperarlo a mano.
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ esto no es json");
+        assert_eq!(
+            fs::read_to_string(dir.join("settings.json.bak")).unwrap(),
+            "{ esto no es json"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_inexistente_da_defaults_y_valido_se_lee() {
+        let dir = tmp_dir("settings-ok");
+        let path = dir.join("settings.json");
+        let d = load_settings_file(&path).unwrap();
+        assert_eq!(d.ram, "2G");
+        assert_eq!(d.username, "Player");
+        fs::write(
+            &path,
+            r#"{"ram":"6G","java_path":null,"light_mode":true,"console":false,"username":"Lau"}"#,
+        )
+        .unwrap();
+        let s = load_settings_file(&path).unwrap();
+        assert_eq!(s.ram, "6G");
+        assert!(s.light_mode);
+        assert_eq!(s.username, "Lau");
+        // JSON válido con campos ausentes: se completan con los defaults,
+        // no se considera dañado ni se pierde el archivo.
+        fs::write(&path, r#"{"username":"Parcial"}"#).unwrap();
+        let parcial = load_settings_file(&path).unwrap();
+        assert_eq!(parcial.username, "Parcial");
+        assert_eq!(parcial.ram, "2G");
+        assert!(!dir.join("settings.json.bak").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn textura_de_bloque_alias_y_fallback() {
+        assert_eq!(
+            block_texture_entry("grass").unwrap(),
+            "assets/minecraft/textures/block/grass_block_top.png"
+        );
+        assert_eq!(
+            block_texture_entry("oak").unwrap(),
+            "assets/minecraft/textures/block/oak_planks.png"
+        );
+        assert_eq!(
+            block_texture_entry("cobblestone").unwrap(),
+            "assets/minecraft/textures/block/cobblestone.png"
+        );
+        assert_eq!(
+            block_texture_entry("glowstone").unwrap(),
+            "assets/minecraft/textures/block/glowstone.png"
+        );
+        assert!(block_texture_entry("").is_err());
+        assert!(block_texture_entry("../options").is_err());
+        assert!(block_texture_entry("Texto Raro").is_err());
+    }
+
+    #[test]
+    fn parse_server_address_host_puerto_e_ipv6() {
+        assert_eq!(
+            parse_server_address("mc.example.com").unwrap(),
+            ("mc.example.com".to_string(), 25565)
+        );
+        assert_eq!(
+            parse_server_address("mc.example.com:25566").unwrap(),
+            ("mc.example.com".to_string(), 25566)
+        );
+        assert_eq!(
+            parse_server_address("127.0.0.1:1234").unwrap(),
+            ("127.0.0.1".to_string(), 1234)
+        );
+        assert_eq!(
+            parse_server_address("[::1]:25570").unwrap(),
+            ("::1".to_string(), 25570)
+        );
+        assert_eq!(
+            parse_server_address("::1").unwrap(),
+            ("::1".to_string(), 25565)
+        );
+        assert!(parse_server_address("").is_err());
+        assert!(parse_server_address("host:puerto").is_err());
+        assert!(parse_server_address("host:99999").is_err());
+        assert!(parse_server_address("[::1").is_err());
+    }
+
+    #[test]
+    fn varint_ida_y_vuelta() {
+        for v in [0, 1, 127, 128, 255, 2147483647, -1, -2147483648] {
+            let mut buf = Vec::new();
+            write_varint(&mut buf, v);
+            let mut cur = std::io::Cursor::new(buf);
+            assert_eq!(read_varint(&mut cur).unwrap(), v, "valor {v}");
+        }
+        // VarInt con demasiados bytes de continuación debe fallar.
+        let mut cur = std::io::Cursor::new([0x80u8, 0x80, 0x80, 0x80, 0x80, 0x01]);
+        assert!(read_varint(&mut cur).is_err());
+    }
+
+    #[test]
+    fn status_request_tiene_handshake_y_request() {
+        let bytes = build_status_request("mc.example.com", 25565);
+        let mut cur = std::io::Cursor::new(bytes.as_slice());
+        let len = read_varint(&mut cur).unwrap();
+        let start = cur.position() as usize;
+        assert_eq!(read_varint(&mut cur).unwrap(), 0x00);
+        assert_eq!(read_varint(&mut cur).unwrap(), -1);
+        let host_len = read_varint(&mut cur).unwrap();
+        let mut host = vec![0u8; host_len as usize];
+        {
+            use std::io::Read;
+            cur.read_exact(&mut host).unwrap();
+        }
+        assert_eq!(String::from_utf8(host).unwrap(), "mc.example.com");
+        let mut port = [0u8; 2];
+        {
+            use std::io::Read;
+            cur.read_exact(&mut port).unwrap();
+        }
+        assert_eq!(u16::from_be_bytes(port), 25565);
+        assert_eq!(read_varint(&mut cur).unwrap(), 1);
+        assert_eq!(cur.position() as usize, start + len as usize);
+        // Status request: largo 1, packet id 0.
+        assert_eq!(read_varint(&mut cur).unwrap(), 1);
+        assert_eq!(read_varint(&mut cur).unwrap(), 0x00);
+        assert_eq!(cur.position() as usize, bytes.len());
+    }
+
+    #[test]
+    fn ping_minecraft_habla_server_list_ping() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let len = read_varint(&mut stream).unwrap();
+            let mut payload = vec![0u8; len as usize];
+            stream.read_exact(&mut payload).unwrap();
+            let mut cur = std::io::Cursor::new(payload.as_slice());
+            assert_eq!(read_varint(&mut cur).unwrap(), 0x00);
+            assert_eq!(read_varint(&mut cur).unwrap(), -1);
+            let host_len = read_varint(&mut cur).unwrap();
+            let mut host = vec![0u8; host_len as usize];
+            cur.read_exact(&mut host).unwrap();
+            assert_eq!(String::from_utf8(host).unwrap(), "127.0.0.1");
+            let mut port = [0u8; 2];
+            cur.read_exact(&mut port).unwrap();
+            assert_eq!(u16::from_be_bytes(port), addr.port());
+            assert_eq!(read_varint(&mut cur).unwrap(), 1);
+            assert_eq!(cur.position() as usize, len as usize);
+            // Status request.
+            assert_eq!(read_varint(&mut stream).unwrap(), 1);
+            let mut id = [0u8; 1];
+            stream.read_exact(&mut id).unwrap();
+            assert_eq!(id[0], 0x00);
+
+            let status = br#"{"version":{"name":"1.21.4","protocol":769},"players":{"max":20,"online":3},"description":{"text":"Test"}}"#;
+            let mut packet = Vec::new();
+            write_varint(&mut packet, 0x00);
+            write_varint(&mut packet, status.len() as i32);
+            packet.extend_from_slice(status);
+            let mut out = Vec::new();
+            write_varint(&mut out, packet.len() as i32);
+            out.extend_from_slice(&packet);
+            stream.write_all(&out).unwrap();
+            stream.flush().unwrap();
+        });
+        let res = ping_minecraft(&format!("127.0.0.1:{}", addr.port())).unwrap();
+        assert!(
+            res.starts_with("online (") && res.ends_with(" ms)"),
+            "resultado: {res}"
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn ping_minecraft_rechaza_servidor_que_no_es_minecraft() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        });
+        let err = ping_minecraft(&format!("127.0.0.1:{}", addr.port())).unwrap_err();
+        assert!(
+            err.contains("no es un servidor de Minecraft"),
+            "error: {err}"
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn ping_minecraft_puerto_cerrado_da_offline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let err = ping_minecraft(&format!("127.0.0.1:{}", addr.port())).unwrap_err();
+        assert!(err.starts_with("offline"), "error: {err}");
     }
 }
