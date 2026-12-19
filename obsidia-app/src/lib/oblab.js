@@ -108,7 +108,7 @@ function packsView(ctx){
   const insts = (O.instances||[]).map((p,i)=>cardView(p,i,false)).join('');
   return `<div class="head"><h3>Tus modpacks</h3><span>${(O.packs||[]).length} modpacks</span></div>
   <div class="cgrid">${packs}
-  <button class="drop" style="min-height:230px" data-act="olabtab" data-v="crear"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>Crear con mis mods</button></div>
+  <button class="drop" style="min-height:230px" data-act="olabtab" data-v="crear"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>Exportar con mis mods</button></div>
   <div class="head" style="margin-top:24px"><h3>Tus instancias</h3><span>${(O.instances||[]).length} instancias</span></div>
   <div class="cgrid">${insts || '<div class="mu">No hay instancias propias detectadas.</div>'}</div>`;
 }
@@ -118,9 +118,10 @@ function crearView(ctx){
   const mods = O.mods || [];
   const n = mods.filter(m=>O.sel[m.filename]).length;
   return `<div class="cols"><div class="panel">
-    <div class="field"><label>Imagen del modpack</label><div class="drop imgbox" data-act="olabpickimg" style="${O.img?`background-image:url('${O.img}');background-size:cover;background-position:center;border-style:solid`:''}">${O.img?'':'<b>Elegir imagen</b>PNG o JPG'}</div></div>
+    <div class="field"><label>Imagen del modpack</label><div class="drop imgbox" data-act="olabpickimg" style="${O.img?`background-image:url('${O.img}');background-size:cover;background-position:center;border-style:solid`:''}">${O.img?'':'<b>Elegir imagen</b>PNG · o soltá una acá'}</div></div>
+    <div class="field"><label>Formato</label>${seg([["oblab",".oblab"],["mrpack",".mrpack"],["zip",".zip"]],O.fmt,"olabfmt")}</div>
     <div class="field"><label for="oblab-pname">Nombre</label><input id="oblab-pname" class="np-in" maxlength="32" autocomplete="off" placeholder="Ej: Mi pack de aventura" value="${esc(O.name)}"></div>
-    <button class="ib" style="width:100%" data-act="olabmk" ${O.busy?'disabled':''}>${O.busy?'Creando...':'Crear modpack'}</button></div>
+    <button class="ib" style="width:100%" data-act="olabmk" ${O.busy?'disabled':''}>${O.busy?'Exportando...':'Exportar modpack'}</button></div>
   <div class="panel"><div class="head"><h3>Mods de esta instancia</h3><span>${n} de ${mods.length} seleccionados</span></div>
     <div style="display:flex;gap:8px;margin-bottom:12px"><button class="chip" data-act="olaball">Todos</button><button class="chip" data-act="olabnone">Ninguno</button></div>
     <div class="list" data-scroll="oblab-mods">${mods.map((m,i)=>`<div class="rowi">${modIcon(m,i)}<span class="n">${esc(m.name||m.filename)}<small>${esc(m.filename)}</small></span>${sw(!!O.sel[m.filename],'olabtm',m.filename)}</div>`).join('') || '<div class="mu" style="padding:8px 0">No se detectaron mods en la instancia activa.</div>'}</div></div></div>`;
@@ -178,15 +179,48 @@ export function oblabView(ctx){
   const err = O.err ? `<div class="oblab-msg bad">${esc(O.err)}</div>` : '';
   return `<div class="oblab-page">
   <header class="topbar"><div><div class="hello">Laboratorio</div><h1>Oblab</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="inst"><i></i>Instancia: <b style="font-weight:600">${esc(instName)}</b> · ${esc(mc)} ${esc(instMeta)}</span><button class="btn" data-act="olabscan" ${O.scanning?'disabled':''}>${O.scanning?'Buscando...':'🔎 Detectar mods'}</button></div></header>
-  <div class="bar2">${seg([["packs","Mis modpacks"],["crear","Crear"],["importar","Importar"],["actualizar","Actualizar"]],O.sec,"olabtab")}${O.sec==='packs'?`<div style="display:flex;align-items:center;gap:10px"><span class="mu">Exportar como</span>${seg([["oblab",".oblab"],["mrpack",".mrpack"],["zip",".zip"]],O.fmt,"olabfmt")}</div>`:''}</div>
+  <div class="bar2">${seg([["packs","Mis modpacks"],["crear","Exportar"],["importar","Importar"],["actualizar","Actualizar"]],O.sec,"olabtab")}${O.sec==='packs'?`<div style="display:flex;align-items:center;gap:10px"><span class="mu">Exportar como</span>${seg([["oblab",".oblab"],["mrpack",".mrpack"],["zip",".zip"]],O.fmt,"olabfmt")}</div>`:''}</div>
   ${msg}${err}
   ${body}
 </div>`;
 }
 
 
-export async function oblabHandleChange(ctx, e){
-  const O = ctx.S().oblab;
+/// Archivos soltados sobre la ventana (arrastrar y soltar nativo de Tauri).
+/// Se enrutan según la sección de Oblab abierta:
+/// - Exportar: una imagen PNG se usa como ícono del modpack.
+/// - Importar / Actualizar: un .oblab/.mrpack/.zip se carga como paquete.
+export async function oblabHandleDrop(ctx, paths){
+  const S = ctx.S(); const O = S.oblab;
+  const R = () => ctx.render();
+  const path = (paths||[])[0];
+  if (!path) return;
+  const isImage = /\.(png|jpg|jpeg)$/i.test(path);
+  const isPack = /\.(oblab|mrpack|zip)$/i.test(path);
+  O.err=''; O.msg='';
+  if (O.sec === 'crear'){
+    if (!isImage){ O.err='En Exportar soltá una imagen PNG para el ícono.'; R(); return; }
+    try { O.img = await ctx.invoke('oblab_icon_from_path', { path }); O.msg='Imagen cargada.'; }
+    catch(e){ O.err = String(e); }
+    R(); return;
+  }
+  if (O.sec === 'importar' || O.sec === 'actualizar'){
+    if (!isPack){ O.err='Soltá un modpack .oblab, .mrpack o .zip.'; R(); return; }
+    O.importPath = path;
+    const info = await ctx.invoke('oblab_inspect_pack', { path }).catch(()=>null);
+    if (O.sec === 'importar'){
+      if (info){ O.imp = info; O.importName = info.name || ''; O.msg='Paquete cargado.'; }
+      else { O.err='No se pudo leer el modpack.'; }
+    } else {
+      O.msg = info ? ('Modpack cargado: ' + (info.name||path)) : 'Archivo cargado.';
+    }
+    R(); return;
+  }
+  O.err = 'Soltá el archivo en las secciones Exportar, Importar o Actualizar.';
+  R();
+}
+
+export async function oblabHandleChange(ctx, e){  const O = ctx.S().oblab;
   const id = e.target && e.target.id;
   if (id === 'oblab-pname') { O.name = e.target.value; return; }
   if (id === 'oblab-src') { O.src = e.target.value; O.res = null; ctx.render(); return; }
@@ -223,8 +257,10 @@ export async function oblabHandleAction(ctx, a, d, e, b){
     else if (a==='olabnone'){ O.sel={}; R(); }
     else if (a==='olabpickimg'){
       readForm(ctx);
-      const picked = await ctx.invoke('oblab_pick_icon');
-      if (picked) { O.img = picked; O.msg='Imagen cargada.'; R(); }
+      try {
+        const picked = await ctx.invoke('oblab_pick_icon');
+        O.img = picked; O.err=''; O.msg='Imagen cargada.'; R();
+      } catch(err){ O.err = String(err); R(); }
     }
     else if (a==='olabmk'){
       readForm(ctx); O.err=''; O.msg='';
@@ -232,11 +268,12 @@ export async function oblabHandleAction(ctx, a, d, e, b){
       const selected = (O.mods||[]).filter(m=>O.sel[m.filename]).map(m=>m.filename);
       if (!selected.length) { O.err='Elegí al menos un mod.'; R(); return; }
       const inst = O.inst || ctx.inst();
+      const fmt = O.fmt || 'oblab';
       O.busy=true; R();
-      const dest = await ctx.invoke('oblab_pick_export_dest', { name: O.name.trim(), format: 'oblab' });
+      const dest = await ctx.invoke('oblab_pick_export_dest', { name: O.name.trim(), format: fmt });
       if (!dest) { O.busy=false; R(); return; }
-      const res = await ctx.invoke('oblab_export', { instance: inst, name: O.name.trim(), version: null, summary: null, iconDataUrl: O.img||null, selected, format: 'oblab', destPath: dest });
-      O.msg = 'Modpack creado: ' + res.path;
+      const res = await ctx.invoke('oblab_export', { instance: inst, name: O.name.trim(), version: null, summary: null, iconDataUrl: O.img||null, selected, format: fmt, destPath: dest });
+      O.msg = 'Modpack exportado: ' + res.path;
       O.busy=false;
       await oblabScan(ctx, {silent:true});
       O.sec='packs'; R();

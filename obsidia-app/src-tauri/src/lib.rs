@@ -4105,23 +4105,39 @@ fn oblab_pick_pack(app: tauri::AppHandle) -> Option<String> {
         .map(|p| p.to_string_lossy().to_string())
 }
 
+/// Lee una imagen PNG (máx. 1 MB) y la devuelve como data URL para usarla
+/// como ícono de modpack.
+fn read_icon_data_url(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("No se pudo leer la imagen: {e}"))?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("La imagen debe ser un PNG.".to_string());
+    }
+    if bytes.len() > 1024 * 1024 {
+        return Err("La imagen supera 1 MB: elegí un PNG más chico.".to_string());
+    }
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    ))
+}
+
 #[tauri::command]
-fn oblab_pick_icon(app: tauri::AppHandle) -> Option<String> {
+fn oblab_pick_icon(app: tauri::AppHandle) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let path = app
         .dialog()
         .file()
         .add_filter("Imagen", &["png"])
         .blocking_pick_file()
-        .and_then(|p| p.into_path().ok())?;
-    let bytes = std::fs::read(&path).ok()?;
-    if bytes.len() > 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return None;
-    }
-    Some(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+        .and_then(|p| p.into_path().ok())
+        .ok_or("No se eligió ninguna imagen.")?;
+    read_icon_data_url(&path)
+}
+
+/// Convierte un PNG soltado (arrastrar y soltar) en data URL de ícono.
+#[tauri::command]
+fn oblab_icon_from_path(path: String) -> Result<String, String> {
+    read_icon_data_url(Path::new(&path))
 }
 
 #[tauri::command]
@@ -4131,7 +4147,11 @@ fn oblab_pick_export_dest(
     format: String,
 ) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
-    let fmt = if format.eq_ignore_ascii_case("mrpack") { "mrpack" } else { "oblab" };
+    let fmt = match format.to_lowercase().as_str() {
+        "mrpack" => "mrpack",
+        "zip" => "zip",
+        _ => "oblab",
+    };
     let mut name = name.trim().to_string();
     if name.is_empty() { name = "modpack".to_string(); }
     let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c=='-' || c=='_' || c==' ' { c } else { '_' }).collect();
@@ -4237,57 +4257,96 @@ fn oblab_playtime(paths: tauri::State<'_, Paths>, instance: Option<String>) -> R
     playtime::get_playtime(paths.inner(), instance.as_deref())
 }
 
-#[tauri::command(async)]
-async fn check_app_update() -> Result<Option<AppUpdateInfo>, String> {
-    // Hace fetch directo a la última release JSON de GitHub
-    let client = crate::http()?;
-    let resp = client
-        .get("https://github.com/lautarolopez748-wq/Obsidia-Launcher/releases/latest/download/latest.json")
-        .send()
-        .await
-        .map_err(|e| format!("Error de red: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("GitHub respondió con error: {e}"))?;
-    let json: serde_json::Value = resp.json().await.map_err(|e| format!("Error parseando JSON: {e}"))?;
-    let tag_name = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let name = json.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let body = json.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let version = tag_name.trim_start_matches('v').to_string();
-    // Si la versión actual (del config) es >= la remota, no hay actualización.
-    let current_version = "0.1.0"; // se podría leer del config, por ahora hardcodeado
-    // Comparación simple numérica: version mayor = actualización.
-    // Formato esperado: "x.y.z" con x,y,z números.
-    fn ver_parse(v: &str) -> (u32, u32, u32) {
-        let parts: Vec<&str> = v.split(".").collect();
-        let a: u32 = parts.first().copied().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let b: u32 = parts.get(1).copied().and_then(|p| p.parse().ok()).unwrap_or(0);
-        let c: u32 = parts.get(2).copied().and_then(|p| p.parse().ok()).unwrap_or(0);
-        (a, b, c)
+/// ¿El equipo ya tiene Obsidia instalado?
+///
+/// El instalador NSIS de Tauri escribe `HKCU\Software\Microsoft\Windows\
+/// CurrentVersion\Uninstall\<productName>` (modo currentUser, el predeterminado)
+/// o la misma clave bajo HKLM (perMachine), y además
+/// `Software\<publisher>\<productName>` con la ubicación elegida.
+#[cfg(windows)]
+fn app_is_installed_now() -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    use winreg::RegKey;
+
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Obsidia";
+    const INSTALL_DIR: &str = r"Software\obsidia\Obsidia";
+
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let root = RegKey::predef(hive);
+        if let Ok(key) = root.open_subkey(UNINSTALL) {
+            let display: String = key.get_value("DisplayName").unwrap_or_default();
+            if !display.trim().is_empty() {
+                return true;
+            }
+        }
+        // Clave con el directorio elegido: existe aunque falle el uninstall key.
+        if root.open_subkey(INSTALL_DIR).is_ok() {
+            return true;
+        }
     }
-    let (cur_a, cur_b, cur_c) = ver_parse(current_version);
-    let (rem_a, rem_b, rem_c) = ver_parse(&version);
-    let hay_update = (rem_a, rem_b, rem_c) > (cur_a, cur_b, cur_c);
-    if !hay_update {
-        return Ok(None); // Ya estás en la versión más reciente
-    }
-    Ok(Some(AppUpdateInfo {
-        release_url: json
-            .get("html_url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_default(),
-        name,
-        version,
-        body,
-    }))
+    false
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[cfg(not(windows))]
+fn app_is_installed_now() -> bool {
+    false
+}
+
+#[tauri::command]
+fn app_is_installed() -> bool {
+    app_is_installed_now()
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct AppUpdateInfo {
-    pub release_url: String,
-    pub name: String,
     pub version: String,
-    pub body: String,
+    pub current_version: String,
+    pub body: Option<String>,
+    pub date: Option<String>,
+    /// true si Obsidia ya está instalado en este equipo: corresponde actualizar
+    /// in-place en lugar de bajar un instalador desde cero.
+    pub installed: bool,
+}
+
+/// Consulta si hay una versión nueva usando el updater de Tauri (endpoint
+/// `latest.json` de GitHub Releases configurado en tauri.conf.json).
+/// Firma y versión las valida el plugin al instalar.
+#[tauri::command(async)]
+async fn check_app_update(app: tauri::AppHandle) -> Result<Option<AppUpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(_) => return Ok(None),
+    };
+    match updater.check().await {
+        Ok(Some(update)) => Ok(Some(AppUpdateInfo {
+            version: update.version.clone(),
+            current_version: update.current_version.clone(),
+            body: update.body.clone(),
+            date: update.date.map(|d| d.to_string()),
+            installed: app_is_installed_now(),
+        })),
+        // Sin actualización o sin red: silencioso.
+        Ok(None) => Ok(None),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Descarga e instala la actualización in-place (NSIS con /UPDATE: conserva la
+/// instalación existente) y cierra la app para que el instalador la actualice.
+#[tauri::command(async)]
+async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("No hay actualización disponible")?;
+    update
+        .download_and_install(|_chunk, _total| {}, || {})
+        .await
+        .map_err(|e| format!("No se pudo instalar la actualización: {e}"))
 }
 
 
@@ -4368,10 +4427,13 @@ pub fn run() {
             oblab_scan,
             oblab_playtime,
             check_app_update,
+            install_app_update,
+            app_is_installed,
             oblab_list_mods,
             oblab_mod_icons,
             oblab_pick_pack,
             oblab_pick_icon,
+            oblab_icon_from_path,
             oblab_pick_export_dest,
             oblab_inspect_pack,
             oblab_export,

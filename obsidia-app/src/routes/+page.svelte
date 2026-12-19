@@ -1,6 +1,8 @@
 <script>
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { onMount } from "svelte";
 import Sidebar from "$lib/components/Sidebar.svelte";
 import Toast from "$lib/components/Toast.svelte";
@@ -9,7 +11,7 @@ import SkinEditorOverlay from "$lib/skin-editor/SkinEditorOverlay.svelte";
 import { readSkinsDataUrls, slotIdAt, slotIndexOfId, metaAppend, metaRemoveAt } from "$lib/skin-editor/launcher-store";
 
 import { ic, TABS, G, TRASH, LOADERS, RAMS, STG, LBL, esc, norm, validName, normRam, skinFace, paintSkinCanvases, accCard, trb, resCard, modCard, irisBanner, safeImageUrl } from "$lib/utils.js";
-import { defaultOblabState, oblabView, oblabScan, oblabLoadMods, oblabHandleAction, oblabHandleChange } from '$lib/oblab.js';
+import { defaultOblabState, oblabView, oblabScan, oblabLoadMods, oblabHandleAction, oblabHandleChange, oblabHandleDrop } from '$lib/oblab.js';
 // Figuras 3D de «Mi cuenta»: ambas capas de la skin, Classic/Slim.
 import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
 
@@ -37,11 +39,25 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     progress:{}, prePlans:[], updateCheckTs:{}, prePlanPending:[], playtime:[],
     isOffline: false,
     appUpdate: null,
+    appUpdateAsk: false, appUpdateBusy: false,
     oblab: defaultOblabState()
   };
 
   // Editor de skins (pantalla superpuesta, fuera del innerHTML de #view).
   let editorOpen = false;
+
+  // ───────────── Barra de título propia ─────────────
+  // La ventana usa decorations:false (tauri.conf.json): la barra la dibuja la app.
+  const appWindow = getCurrentWindow();
+  let tbMax = false;
+  async function tbMin(){ try { await appWindow.minimize(); } catch(e){} }
+  async function tbMaxToggle(){
+    try {
+      await appWindow.toggleMaximize();
+      tbMax = await appWindow.isMaximized();
+    } catch(e){}
+  }
+  async function tbClose(){ try { await appWindow.close(); } catch(e){} }
 
   // ───────────── Utilidades ─────────────
   const Q = s => document.querySelector(s);
@@ -70,6 +86,27 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     window.addEventListener('offline', () => { S.isOffline = true; });
   }
   onMount(() => { setupConnectivity(); invoke('check_app_update').then(r => { S.appUpdate = r; render(); }).catch(()=>{}); });
+  onMount(() => {
+    // Estado inicial del botón maximizar/restaurar y sincronización al redimensionar.
+    appWindow.isMaximized().then(v => { tbMax = v; }).catch(()=>{});
+    let unResize = null;
+    appWindow.onResized(async () => { tbMax = await appWindow.isMaximized(); }).then(un => { unResize = un; }).catch(()=>{});
+    // Arrastrar y soltar archivos desde el Explorador (evento nativo de Tauri,
+    // disponible porque dragDropEnabled queda activo por defecto). En Oblab se
+    // enrutan a la sección abierta.
+    let unDrop = null;
+    getCurrentWebview().onDragDropEvent(async ev => {
+      const p = ev.payload || {};
+      if (p.type !== 'drop') return;
+      if (S.tab !== 'oblab') return;
+      const paths = p.paths || [];
+      if (paths.length) await oblabHandleDrop(oblabCtx(), paths);
+    }).then(un => { unDrop = un; }).catch(()=>{});
+    return () => {
+      if (unResize) { try { unResize(); } catch(e){} }
+      if (unDrop) { try { unDrop(); } catch(e){} }
+    };
+  });
   // Los perfiles sin id usan la clave histórica 'global'.
   /** @param {any} x */
   const mapInstance = x => (x && x !== 'legacy') ? x : 'global';
@@ -264,6 +301,17 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     </div></div>`;
   }
 
+  // Dos novedades más importantes de la actualización: primeras líneas de las notas.
+  function updNotes(){
+    const u = S.appUpdate;
+    if (!u || !u.body) return [];
+    return String(u.body)
+      .split(/\r?\n/)
+      .map(l => l.replace(/^[-*#>\s]+/, '').trim())
+      .filter(Boolean)
+      .slice(0, 2);
+  }
+
   // ───────────── Pantalla de inicio ─────────────
   function home(){
     const p = P[S.p];
@@ -282,6 +330,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
       <div class="top-right"><span class="pill"><i></i>Todo listo</span></div>
     </header>
 
+    ${updateBanner()}
     <section class="hero">
       <div class="hero-in">
         <span class="eyebrow">${p?'Instancia activa':'Sin instancia activa'}</span>
@@ -307,6 +356,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
       <aside class="panel">
         <div class="head"><h3>Novedades</h3><button class="link" data-act="go" data-t="mods">Ver mods</button></div>
         <ul class="rows">
+          ${updNotes().map(txt=>`<li><div class="nthumb vi"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg></div><div class="t"><b>Novedad v${esc(S.appUpdate.version)}</b><span>${esc(txt)}</span></div></li>`).join('')}
           <li><div class="nthumb cy"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg></div><div class="t"><b>Minecraft ${esc(latest)} disponible</b><span>Se descarga al iniciar el juego.</span></div></li>
           <li><div class="nthumb vi"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 20.5 7.5v9L12 21l-8.5-4.5v-9Z"/><path d="m3.5 7.5 8.5 4.5 8.5-4.5"/></svg></div><div class="t"><b>${modsN} ${modsN===1?'mod instalado':'mods instalados'}</b><span>${modsN?'Gestioná las actualizaciones desde Mods.':'Todavía no instalaste mods en esta instancia.'}</span></div></li>
           <li><div class="nthumb li"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.9 5.3 3.9 8.5s-1.3 6.1-3.9 8.5c-2.6-2.4-3.9-5.3-3.9-8.5s1.3-6.1 3.9-8.5Z"/></svg></div><div class="t"><b>Mundos compartidos</b><span>Todas las instancias comparten la carpeta de mundos.</span></div></li>
@@ -1304,6 +1354,23 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     }
     else if (a=='mscopy'){ try { await navigator.clipboard.writeText(d.code); toast('Código copiado.'); } catch(err){} }
     else if (a=='mso'){ invoke('ms_logout').catch(()=>{}); S.ms = false; render(); }
+    else if (a=='updask'){ S.appUpdateAsk = true; render(); }
+    else if (a=='updcancel'){ if (e.target !== b) return; S.appUpdateAsk = false; render(); }
+    else if (a=='updlater'){ S.appUpdate = null; S.appUpdateAsk = false; render(); }
+    else if (a=='updpage'){ invoke('plugin:opener|open_url', { url: 'https://github.com/lautarolopez748-wq/Obsidia-Launcher/releases/latest' }).catch(()=>{}); }
+    else if (a=='updinstall'){
+      if (S.appUpdateBusy) return;
+      S.appUpdateBusy = true; render();
+      try {
+        // En Windows el updater lanza el instalador NSIS con /UPDATE y cierra
+        // la app: se actualiza sobre la instalación existente y se relanza sola.
+        await invoke('install_app_update');
+      } catch(err){
+        S.appUpdateBusy = false;
+        toast('No se pudo actualizar: '+err, true);
+        render();
+      }
+    }
   }
 
   function onChange(e){
@@ -1375,6 +1442,40 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
 
   function oblabCtx(){ return { S:()=>S, P:()=>P, Q, invoke, render, toast, inst, versions:()=>VERSIONS, confirm: (m)=>confirm(m), loadProfiles }; }
 
+  // ───────────── Aviso de actualización ─────────────
+  // No intrusivo: banner en Inicio con "Actualizar ahora" (si ya está
+  // instalado, se actualiza in-place) o "Ver descarga" (si no lo está).
+  function updateBanner(){
+    const u = S.appUpdate;
+    if (!u) return '';
+    const dow = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>';
+    return `<div class="gl upd">
+      <div class="upd-ic">${dow}</div>
+      <div class="upd-t"><b>Nueva versión de Obsidia: v${esc(u.version)}</b>
+      <span>${u.installed ? 'Se actualiza sobre la instalación existente, sin reinstalar de cero.' : 'Descargá la versión nueva desde la página de releases.'}</span></div>
+      <div class="upd-a">
+        ${u.installed
+          ? '<button class="ib" style="margin:0" data-act="updask">Actualizar ahora</button>'
+          : '<button class="ib" style="margin:0" data-act="updpage">Ver descarga</button>'}
+        <button class="sec" data-act="updlater">Seguir en esta versión</button>
+      </div>
+    </div>`;
+  }
+
+  function updateModal(){
+    const u = S.appUpdate;
+    if (!u || !S.appUpdateAsk) return '';
+    return `<div class="md-back" data-act="updcancel"><div class="md gl" style="width:min(480px,94vw);padding:26px;display:flex;flex-direction:column;gap:14px">
+      <h2 style="margin:0">Actualizar Obsidia</h2>
+      <div class="mu">Se descarga la versión <b>v${esc(u.version)}</b> y se aplica sobre tu instalación actual. Obsidia se cierra y se vuelve a abrir sola al terminar.</div>
+      ${u.body ? `<div class="mu" style="max-height:150px;overflow:auto;white-space:pre-wrap;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04)">${esc(u.body)}</div>` : ''}
+      <div style="display:flex;gap:10px;justify-content:flex-end">
+        <button class="sec" style="height:42px" data-act="updcancel">Cancelar</button>
+        <button class="ib" style="margin:0;height:42px;padding:0 22px" data-act="updinstall" ${S.appUpdateBusy ? 'disabled' : ''}>${S.appUpdateBusy ? 'Descargando…' : 'Instalar y reiniciar'}</button>
+      </div>
+    </div></div>`;
+  }
+
   function render(){
     const view = Q('#view');
     if (!view) return;
@@ -1393,6 +1494,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     if (S.np) html += npModal();
     if (S.msc) html += msModal();
     if (S.plan) html += planModal();
+    if (S.appUpdateAsk) html += updateModal();
     view.innerHTML = html;
     if (wrapEl) wrapEl.scrollTop = wrapScroll;
     view.querySelectorAll('[data-scroll]').forEach(n => {
@@ -1560,9 +1662,24 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     body{margin:0;height:100%;color:var(--tx);font:14.5px/1.6 Inter,"Segoe UI",system-ui,sans-serif;background:radial-gradient(900px 620px at 8% -10%,rgba(139,92,246,.10),transparent 60%),radial-gradient(820px 560px at 100% 0%,rgba(125,211,252,.07),transparent 60%),var(--bg)}
     button,input,select{font:inherit;color:inherit}button{cursor:pointer}
     #wrap{height:100%;overflow-y:auto;overflow-x:hidden}
-    #app{display:flex;min-width:0;width:100%;min-height:100%}
-    #app > aside{width:236px;flex:none;padding:28px 18px 22px;display:flex;flex-direction:column;gap:28px;border-right:1px solid rgba(255,255,255,.045);background:transparent;position:sticky;top:0;height:100vh;align-self:flex-start}
-    .logo{display:flex;align-items:center;gap:11px;padding:0 10px;font:600 19px/1 Sora,Inter,system-ui,sans-serif;letter-spacing:.2px}
+    /* Barra de título propia (decorations:false): tinte violeta del tema. */
+    #titlebar{position:sticky;top:0;z-index:100;height:38px;display:flex;align-items:center;justify-content:space-between;background:linear-gradient(180deg,#151122,#121019);border-bottom:1px solid rgba(255,255,255,.055);user-select:none;-webkit-user-select:none}
+    #titlebar .tb-brand{display:flex;align-items:center;gap:9px;padding:0 14px;font:600 12.5px/1 Sora,Inter,system-ui,sans-serif;color:#E9E5F4}
+    #titlebar .tb-brand img{width:17px;height:auto;display:block}
+    #titlebar .tb-controls{display:flex;height:100%}
+    #titlebar .tb-btn{width:46px;height:100%;display:grid;place-items:center;border:0;border-radius:0;background:transparent;color:#B9B4C8;padding:0}
+    #titlebar .tb-btn:hover{background:rgba(255,255,255,.08);color:#fff}
+    #titlebar .tb-btn.close:hover{background:#E81123;color:#fff}
+    #app{display:flex;min-width:0;width:100%;min-height:calc(100% - 38px)}
+    #app > aside{width:236px;flex:none;padding:28px 18px 22px;display:flex;flex-direction:column;gap:28px;border-right:1px solid rgba(255,255,255,.045);background:transparent;position:sticky;top:38px;height:calc(100vh - 38px);align-self:flex-start}
+    .logo{display:flex;align-items:center;gap:11px;padding:0 10px;font:600 20px/1 Sora,Inter,system-ui,sans-serif;letter-spacing:-.02em}
+    .logo img{display:block;width:32px;height:auto;flex:none}
+    .upd{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-color:rgba(139,92,246,.35)}
+    .upd-ic{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:10px;background:rgba(139,92,246,.16);color:#C4B5FD}
+    .upd-t{flex:1;min-width:200px;display:flex;flex-direction:column;gap:2px}
+    .upd-t b{font-size:13.5px}
+    .upd-t span{font-size:12px;color:var(--mu)}
+    .upd-a{display:flex;gap:8px;flex-wrap:wrap}
     nav{display:flex;flex-direction:column;gap:2px}
     nav button{display:flex;align-items:center;gap:12px;height:42px;padding:0 12px;border:0;border-radius:11px;background:transparent;color:#A9A5B8;font-size:13.5px;transition:background .15s,color .15s;text-align:left}
     nav button svg{flex:none;opacity:.75}
@@ -2031,7 +2148,29 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
 </style>
 </svelte:head>
 
-<div id="wrap"><div id="app">
+<div id="wrap">
+<div id="titlebar" data-tauri-drag-region>
+  <div class="tb-brand" data-tauri-drag-region>
+    <img src="/images/obsidia-logo.png" alt="" data-tauri-drag-region>
+    <span data-tauri-drag-region>Obsidia</span>
+  </div>
+  <div class="tb-controls">
+    <button class="tb-btn" onclick={tbMin} aria-label="Minimizar">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10" stroke="currentColor"/></svg>
+    </button>
+    <button class="tb-btn" onclick={tbMaxToggle} aria-label="Maximizar o restaurar">
+      {#if tbMax}
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor"/><path d="M2.5 2.5V0.5h7v7h-2" fill="none" stroke="currentColor"/></svg>
+      {:else}
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg>
+      {/if}
+    </button>
+    <button class="tb-btn close" onclick={tbClose} aria-label="Cerrar">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg>
+    </button>
+  </div>
+</div>
+<div id="app">
   <Sidebar {navHtml} {accHtml} accountActive={S.tab=='account'} />
   <main id="view"></main>
 </div></div>

@@ -227,6 +227,27 @@ async fn token_request(form: &[(&str, String)]) -> Result<MsTokens, String> {
     })
 }
 
+/// Mensaje claro para los códigos XErr de Xbox Live / XSTS.
+/// Los códigos documentados indican qué debe corregir el usuario en su cuenta.
+fn xerr_message(code: u64) -> String {
+    let hint = match code {
+        2148916227 => "la cuenta de Xbox está suspendida o baneada.",
+        2148916233 => {
+            "la cuenta de Microsoft no tiene perfil de Xbox. Entrá a xbox.com, creá uno (es gratis) y volvé a intentar."
+        }
+        2148916235 => "Xbox Live no está disponible en el país o región de la cuenta.",
+        2148916236 | 2148916237 => {
+            "la cuenta necesita una verificación de edad en Microsoft (parece ser cuenta de menor)."
+        }
+        2148916238 => {
+            "la cuenta es de un menor: un adulto de la familia debe habilitarla en microsoft.com/family."
+        }
+        2148916252 => "la cuenta de Xbox no tiene gamertag. Creá uno en xbox.com.",
+        _ => "revisá la cuenta en xbox.com (perfil de Xbox, región, edad o suspensión).",
+    };
+    format!("Xbox rechazó la cuenta (código {code}): {hint}")
+}
+
 /// Canjea el access token de Microsoft por uno de Minecraft.
 async fn xbox_to_minecraft(ms_access: &str) -> Result<(String, u64), String> {
     let c = client()?;
@@ -253,7 +274,10 @@ async fn xbox_to_minecraft(ms_access: &str) -> Result<(String, u64), String> {
     let xbl_token = xbl
         .get("Token")
         .and_then(|v| v.as_str())
-        .ok_or("Xbox Live no devolvió token (¿la cuenta no tiene Minecraft?)")?
+        .ok_or_else(|| match xbl.get("XErr").and_then(|v| v.as_u64()) {
+            Some(code) => xerr_message(code),
+            None => "Xbox Live no devolvió token (¿la cuenta no tiene Minecraft?)".to_string(),
+        })?
         .to_string();
     let uhs = xbl
         .get("DisplayClaims")
@@ -283,7 +307,12 @@ async fn xbox_to_minecraft(ms_access: &str) -> Result<(String, u64), String> {
     let xsts_token = xsts
         .get("Token")
         .and_then(|v| v.as_str())
-        .ok_or("XSTS rechazó la cuenta (¿menor de edad sin permiso o sin Xbox Live?")?
+        .ok_or_else(|| match xsts.get("XErr").and_then(|v| v.as_u64()) {
+            Some(code) => xerr_message(code),
+            None => {
+                "XSTS rechazó la cuenta. Revisá la cuenta de Xbox en xbox.com.".to_string()
+            }
+        })?
         .to_string();
 
     // 3) Minecraft
@@ -341,6 +370,8 @@ async fn minecraft_profile(mc_access: &str) -> Result<MsProfile, String> {
 pub async fn wait_for_login(device_code: &str) -> Result<MsProfile, String> {
     let mut interval = 5u64;
     let mut ms_tokens: Option<MsTokens> = None;
+    // Reintentos ante cortes de red transitorios durante la espera.
+    let mut net_retries = 0u32;
     // Un login nuevo cancela al anterior que siguiera esperando.
     let my_gen = LOGIN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     let cancelled = || LOGIN_GEN.load(Ordering::SeqCst) != my_gen;
@@ -366,6 +397,11 @@ pub async fn wait_for_login(device_code: &str) -> Result<MsProfile, String> {
             Err(e) if e.contains("authorization_pending") => continue,
             Err(e) if e.contains("slow_down") => {
                 interval += 5;
+                continue;
+            }
+            // Error de red (no es una respuesta de OAuth): reintentar antes de rendirse.
+            Err(e) if !e.contains("token error:") && net_retries < 3 => {
+                net_retries += 1;
                 continue;
             }
             Err(e) => return Err(e),
@@ -505,5 +541,15 @@ mod tests {
     #[test]
     fn el_reloj_avanza() {
         assert!(now() > 1_600_000_000);
+    }
+
+    #[test]
+    fn codigos_de_xbox_tienen_mensaje_propio() {
+        // Perfil de Xbox faltante: guía al usuario a crearlo.
+        assert!(xerr_message(2148916233).contains("xbox.com"));
+        // Cuenta de menor: guía a la familia.
+        assert!(xerr_message(2148916238).contains("microsoft.com/family"));
+        // Código desconocido: se muestra el número para poder diagnosticarlo.
+        assert!(xerr_message(999).contains("999"));
     }
 }
