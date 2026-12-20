@@ -484,8 +484,30 @@ pub async fn current_profile() -> Result<Option<MsProfile>, String> {
     }
     match refresh_session().await {
         Ok(p) => Ok(Some(p)),
-        Err(e) => Err(e),
+        Err(e) => {
+            // Sin red: lanzar igual con el último perfil guardado (token
+            // vencido). El juego abre; la cuenta no autenticará online hasta
+            // reconectarse, pero no se bloquea el juego offline.
+            if es_error_de_red(&e) {
+                Ok(Some(MsProfile {
+                    name: stored.name,
+                    uuid: stored.uuid,
+                }))
+            } else {
+                Err(e)
+            }
+        }
     }
+}
+
+/// ¿El mensaje parece un fallo de red (no una respuesta de OAuth)?
+fn es_error_de_red(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("error sending request")
+        || m.contains("dns error")
+        || m.contains("timed out")
+        || m.contains("network")
+        || m.contains("temporarily")
 }
 
 /// Jugador para lanzar el juego (renueva antes si hace falta).
@@ -541,6 +563,16 @@ mod tests {
     #[test]
     fn el_reloj_avanza() {
         assert!(now() > 1_600_000_000);
+    }
+
+    #[test]
+    fn distingue_error_de_red_de_error_oauth() {
+        assert!(es_error_de_red("error sending request for url (https://x)"));
+        assert!(es_error_de_red("dns error: failed to lookup address"));
+        assert!(!es_error_de_red(
+            "La sesión de Microsoft venció. Iniciá sesión de nuevo."
+        ));
+        assert!(!es_error_de_red("token error: invalid_grant"));
     }
 
     #[test]

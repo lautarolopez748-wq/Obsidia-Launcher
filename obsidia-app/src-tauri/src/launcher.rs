@@ -262,8 +262,10 @@ fn is_up_to_date(job: &Job) -> bool {
             .map(|b| sha1_hex(&b).eq_ignore_ascii_case(expected))
             .unwrap_or(false);
     }
-    // Sin hash no se puede garantizar integridad: forzar re-descarga.
-    false
+    // Sin hash ni tamaño (típico en librerías de Fabric/Forge) no hay forma de
+    // verificar integridad, pero el archivo ya existe y no está vacío: se usa.
+    // Re-descargarlo en cada arranque hacía imposible jugar sin internet.
+    true
 }
 
 fn download(c: &reqwest::blocking::Client, job: &Job) -> Result<(), String> {
@@ -312,7 +314,14 @@ fn download(c: &reqwest::blocking::Client, job: &Job) -> Result<(), String> {
                 let _ = fs::remove_file(&tmp);
                 return Ok(());
             }
-            Err(e) => last = format!("{}: {e}", job.url),
+            Err(e) => {
+                // Marcar los errores de conexión para distinguirlos al informar.
+                last = if e.is_connect() || e.is_timeout() {
+                    format!("NET:{}: {e}", job.url)
+                } else {
+                    format!("{}: {e}", job.url)
+                };
+            }
         }
     }
     Err(last)
@@ -364,14 +373,20 @@ where
 
     let errs = errors.into_inner().unwrap();
     if errs.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Fallaron {} descargas. La primera: {}",
-            errs.len(),
-            errs[0]
-        ))
+        return Ok(());
     }
+    // Si todas fallaron por conexión, mostrar un mensaje claro en vez del error crudo.
+    if errs.iter().all(|e| e.starts_with("NET:")) {
+        return Err(
+            "Faltan archivos del juego y no hay conexión. Conectate a internet una vez para completarlos."
+                .to_string(),
+        );
+    }
+    Err(format!(
+        "Fallaron {} descargas. La primera: {}",
+        errs.len(),
+        errs[0]
+    ))
 }
 
 // ─────────────────────────────────── Reglas ──────────────────────────────────
@@ -1296,6 +1311,31 @@ pub fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archivo_existente_sin_hash_se_considera_al_dia() {
+        // Librería sin sha1 ni size (típico de Fabric): si el archivo ya existe
+        // y no está vacío, no debe volver a descargarse (permite jugar offline).
+        let dir = std::env::temp_dir().join(format!("obsidia-job-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("lib.jar");
+        let job = Job {
+            url: "https://example.invalid/lib.jar".to_string(),
+            dest: dest.clone(),
+            sha1: None,
+            size: None,
+        };
+        // No existe: se descarga.
+        assert!(!is_up_to_date(&job));
+        // Existe y tiene contenido: al día.
+        std::fs::write(&dest, b"contenido").unwrap();
+        assert!(is_up_to_date(&job));
+        // Vacío: no sirve.
+        std::fs::write(&dest, b"").unwrap();
+        assert!(!is_up_to_date(&job));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn build_command_game_dir_y_cwd() {
