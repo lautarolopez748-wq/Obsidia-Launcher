@@ -1,0 +1,6 @@
+# Dependencias y salidas del instalador
+node_modules/
+dist/
+payload/
+src-tauri/target/
+src-tauri/gen/
