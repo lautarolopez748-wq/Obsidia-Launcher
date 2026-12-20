@@ -97,6 +97,11 @@ fn incompatible_msg(slug: &str, mc_version: &str, loader: &str) -> String {
     format!("No hay una versión compatible de {slug} para Minecraft {mc_version} ({loader})")
 }
 
+/// Id de versión corto y legible para mensajes ("tZQ3jqnf…").
+fn short_id(id: &str) -> &str {
+    &id[..id.len().min(8)]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn visit(
     slug: &str,
@@ -145,8 +150,10 @@ fn visit(
                 return Ok(());
             }
             return Err(format!(
-                "La dependencia {slug} requiere la versión {required_v}, pero la versión compatible resuelta es {}. Instalá esa dependencia manualmente.",
-                meta.version_id
+                "La dependencia «{}» requiere la versión {}…, pero la versión compatible disponible es {}…. Instalá esa dependencia manualmente.",
+                meta.filename,
+                short_id(required_v),
+                short_id(&meta.version_id)
             ));
         }
     }

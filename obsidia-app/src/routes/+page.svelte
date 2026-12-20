@@ -3,12 +3,14 @@
   import { listen } from "@tauri-apps/api/event";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { onMount } from "svelte";
+  import { onMount, mount, unmount } from "svelte";
 import Sidebar from "$lib/components/Sidebar.svelte";
 import Toast from "$lib/components/Toast.svelte";
 import SkinEditorOverlay from "$lib/skin-editor/SkinEditorOverlay.svelte";
+import UpdatePopup from "$lib/UpdatePopup.svelte";
+import BlockPicker from "$lib/components/BlockPicker.svelte";
 // Etapa 2: puente del editor con el almacén real del lanzador.
-import { readSkinsDataUrls, slotIdAt, slotIndexOfId, metaAppend, metaRemoveAt } from "$lib/skin-editor/launcher-store";
+import { readSkinsDataUrls, slotIdAt, slotIndexOfId, slotNameAt, metaAppend, metaRemoveAt } from "$lib/skin-editor/launcher-store";
 
 import { ic, TABS, G, TRASH, LOADERS, RAMS, STG, LBL, esc, norm, validName, normRam, skinFace, paintSkinCanvases, accCard, trb, resCard, modCard, irisBanner, safeImageUrl } from "$lib/utils.js";
 import { defaultOblabState, oblabView, oblabScan, oblabLoadMods, oblabHandleAction, oblabHandleChange, oblabHandleDrop } from '$lib/oblab.js';
@@ -38,13 +40,23 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     plan:null, planSlug:'', planKind:'', planId:null, planInstance:'', pendingRender:false,
     progress:{}, prePlans:[], updateCheckTs:{}, prePlanPending:[], playtime:[],
     isOffline: false,
-    appUpdate: null,
-    appUpdateAsk: false, appUpdateBusy: false,
     oblab: defaultOblabState()
   };
 
+  // Aviso de actualización (el pop-up vive en UpdatePopup.svelte).
+  let appUpdateInfo = null;
+
+  // Bloques del selector de "Nueva instancia": mismos ids que se guardan en el
+  // perfil (el valor no cambia respecto del select nativo anterior).
+  const BLOCKS = ['Acacia_Log', 'Amethyst_Block', 'Ancient_Debris', 'Beacon', 'Bedrock', 'Black_Glazed_Terracotta', 'Blue_Glazed_Terracotta', 'Carved_Pumpkin', 'Cherry_Leaves', 'Cherry_Log', 'Chiseled_Polished_Blackstone', 'Command_Block', 'Cracked_Deepslate_Bricks', 'Crafting_Table', 'Deepslate_Diamond_Ore', 'Deepslate_Emerald_Ore', 'Deepslate_Gold_Ore', 'Deepslate_Iron_Ore', 'Diamond_Block', 'Diamond_Ore', 'Iron_Block', 'Iron_Ore', 'Oak_Log', 'Pale_Oak_Log', 'White_Glazed_Terracotta'];
+
+  // Instancia montada del selector de bloques dentro del modal de instancia.
+  let blockPickerInst = null;
+
   // Editor de skins (pantalla superpuesta, fuera del innerHTML de #view).
   let editorOpen = false;
+  // true = "Crear skin" (desde cero); false = "Editar skin" (carga la seleccionada).
+  let editorNew = false;
 
   // ───────────── Barra de título propia ─────────────
   // La ventana usa decorations:false (tauri.conf.json): la barra la dibuja la app.
@@ -85,7 +97,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     window.addEventListener('online', () => { S.isOffline = false; });
     window.addEventListener('offline', () => { S.isOffline = true; });
   }
-  onMount(() => { setupConnectivity(); invoke('check_app_update').then(r => { S.appUpdate = r; render(); }).catch(()=>{}); });
+  onMount(() => { setupConnectivity(); invoke('check_app_update').then(r => { appUpdateInfo = r; if (r) render(); }).catch(()=>{}); });
   onMount(() => {
     // Estado inicial del botón maximizar/restaurar y sincronización al redimensionar.
     appWindow.isMaximized().then(v => { tbMax = v; }).catch(()=>{});
@@ -252,7 +264,6 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     const lockIco = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>';
     const chevIco = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>';
     const infoIco = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>';
-    const blockOpts = `<option value="">Predeterminado</option><option value="Acacia_Log" ${S.npBlock=="Acacia_Log"?'selected':''}>Acacia Log</option><option value="Amethyst_Block" ${S.npBlock=="Amethyst_Block"?'selected':''}>Amethyst Block</option><option value="Ancient_Debris" ${S.npBlock=="Ancient_Debris"?'selected':''}>Ancient Debris</option><option value="Beacon" ${S.npBlock=="Beacon"?'selected':''}>Beacon</option><option value="Bedrock" ${S.npBlock=="Bedrock"?'selected':''}>Bedrock</option><option value="Black_Glazed_Terracotta" ${S.npBlock=="Black_Glazed_Terracotta"?'selected':''}>Black Glazed Terracotta</option><option value="Blue_Glazed_Terracotta" ${S.npBlock=="Blue_Glazed_Terracotta"?'selected':''}>Blue Glazed Terracotta</option><option value="Carved_Pumpkin" ${S.npBlock=="Carved_Pumpkin"?'selected':''}>Carved Pumpkin</option><option value="Cherry_Leaves" ${S.npBlock=="Cherry_Leaves"?'selected':''}>Cherry Leaves</option><option value="Cherry_Log" ${S.npBlock=="Cherry_Log"?'selected':''}>Cherry Log</option><option value="Chiseled_Polished_Blackstone" ${S.npBlock=="Chiseled_Polished_Blackstone"?'selected':''}>Chiseled Polished Blackstone</option><option value="Command_Block" ${S.npBlock=="Command_Block"?'selected':''}>Command Block</option><option value="Cracked_Deepslate_Bricks" ${S.npBlock=="Cracked_Deepslate_Bricks"?'selected':''}>Cracked Deepslate Bricks</option><option value="Crafting_Table" ${S.npBlock=="Crafting_Table"?'selected':''}>Crafting Table</option><option value="Deepslate_Diamond_Ore" ${S.npBlock=="Deepslate_Diamond_Ore"?'selected':''}>Deepslate Diamond Ore</option><option value="Deepslate_Emerald_Ore" ${S.npBlock=="Deepslate_Emerald_Ore"?'selected':''}>Deepslate Emerald Ore</option><option value="Deepslate_Gold_Ore" ${S.npBlock=="Deepslate_Gold_Ore"?'selected':''}>Deepslate Gold Ore</option><option value="Deepslate_Iron_Ore" ${S.npBlock=="Deepslate_Iron_Ore"?'selected':''}>Deepslate Iron Ore</option><option value="Diamond_Block" ${S.npBlock=="Diamond_Block"?'selected':''}>Diamond Block</option><option value="Diamond_Ore" ${S.npBlock=="Diamond_Ore"?'selected':''}>Diamond Ore</option><option value="Iron_Block" ${S.npBlock=="Iron_Block"?'selected':''}>Iron Block</option><option value="Iron_Ore" ${S.npBlock=="Iron_Ore"?'selected':''}>Iron Ore</option><option value="Oak_Log" ${S.npBlock=="Oak_Log"?'selected':''}>Oak Log</option><option value="Pale_Oak_Log" ${S.npBlock=="Pale_Oak_Log"?'selected':''}>Pale Oak Log</option><option value="White_Glazed_Terracotta" ${S.npBlock=="White_Glazed_Terracotta"?'selected':''}>White Glazed Terracotta</option>`;
     return `<div class="md-back" data-act="npclose"><div class="np-modal">
       <div class="np-head">
         <div>
@@ -277,7 +288,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
           <input type="checkbox" id="np-fullscreen" ${S.npFullscreen?'checked':''}>
           <span class="np-switch"></span>
         </label>
-        <div class="np-field"><label for="np-block">Bloque representativo</label><div class="np-selwrap"><select id="np-block" class="np-in">${blockOpts}</select><span class="np-ico">${chevIco}</span></div></div>
+        <div class="np-field"><label id="np-block-label">Bloque representativo</label><div id="block-picker-host"></div></div>
       </div>
       <div class="np-foot">
         ${S.npErr?`<div class="np-err">${esc(S.npErr)}</div>`:''}
@@ -303,7 +314,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
 
   // Dos novedades más importantes de la actualización: primeras líneas de las notas.
   function updNotes(){
-    const u = S.appUpdate;
+    const u = appUpdateInfo;
     if (!u || !u.body) return [];
     return String(u.body)
       .split(/\r?\n/)
@@ -330,7 +341,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
       <div class="top-right"><span class="pill"><i></i>Todo listo</span></div>
     </header>
 
-    ${updateBanner()}
+    ${''}
     <section class="hero">
       <div class="hero-in">
         <span class="eyebrow">${p?'Instancia activa':'Sin instancia activa'}</span>
@@ -902,7 +913,7 @@ function account(){
     const ramGb = p.ram || S.defRam || 4;
     const skinUrl = S.sk >= 0 && S.sk < S.skins.length ? S.skins[S.sk] : null;
     const modelLabel = S.skmodel === 'slim' ? 'Fino' : 'Clásico';
-    const currentSkinLabel = S.sk >= 0 ? `Skin ${S.sk + 1}` : 'Sin skin';
+    const currentSkinLabel = S.sk >= 0 ? (slotNameAt(S.sk) || `Skin ${S.sk + 1}`) : 'Sin skin';
 
     const skinBig = skinFigureMarkup(skinUrl, S.skmodel, 8);
     const previewSkinImg = skinFigureMarkup(skinUrl, S.skmodel, 5);
@@ -969,7 +980,8 @@ function account(){
               <button class="chip ${S.skmodel === 'classic' ? 'on' : ''}" data-act="skinmodel" data-m="classic" type="button" aria-pressed="${S.skmodel === 'classic'}">Clásico</button>
               <button class="chip ${S.skmodel === 'slim' ? 'on' : ''}" data-act="skinmodel" data-m="slim" type="button" aria-pressed="${S.skmodel === 'slim'}">Fino</button>
             </div>
-            <button class="chip" type="button" data-act="skinedit">Editar skin</button>
+            <button class="chip" type="button" data-act="skinnew">Crear skin</button>
+            <button class="chip" type="button" data-act="skinedit" ${S.sk < 0 ? 'disabled aria-disabled="true" style="opacity:.45;cursor:default"' : ''}>Editar skin</button>
             ${S.sk >= 0 ? `<button class="skin-del-bar" type="button" aria-label="Borrar skin activa" data-act="skindel"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg></button>` : ''}
           </div>
         </div>
@@ -977,7 +989,7 @@ function account(){
           ${S.skins.map((u,i) => {
             const isSelected = i === S.sk;
             return `<button class="skin-tile ${isSelected ? 'selected' : ''}" type="button" data-skin="${i}" aria-pressed="${isSelected}" data-act="skin" data-i="${i}">
-              <span class="in-use">${isSelected ? 'En uso' : ''}</span><span class="face">${skinFace(i,68,S.skins)}</span><span class="label">Skin ${i+1}</span></button>`;
+              <span class="in-use">${isSelected ? 'En uso' : ''}</span><span class="face">${skinFace(i,68,S.skins)}</span><span class="label">${esc(slotNameAt(i) || ('Skin '+(i+1)))}</span></button>`;
           }).join('')}
           <button class="skin-tile upload" type="button" data-act="skinup" ${S.skins.length >= 4 ? 'disabled aria-disabled="true" style="opacity:.45;cursor:default"' : ''}><svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 20h16"/></svg><b>Subir PNG</b><span>64×64 · máximo 4 skins</span></button>
         </div>
@@ -1161,7 +1173,7 @@ function account(){
       const val = id => { const e = Q(id); return e ? e.value : ''; };
       const name = val('#np-name').trim() || ('Instancia '+(P.length+1));
       S.npName = name; S.npVersion = val('#np-version') || S.npVersion || (VERSIONS && VERSIONS[0]) || '1.21.4'; S.npLoader = val('#np-loader') || 'Vanilla';
-      S.npRam = +val('#np-ram') || 4; S.npJava = val('#np-java'); S.npFullscreen = !!(Q('#np-fullscreen') && Q('#np-fullscreen').checked); S.npBlock = val('#np-block');
+      S.npRam = +val('#np-ram') || 4; S.npJava = val('#np-java'); S.npFullscreen = !!(Q('#np-fullscreen') && Q('#np-fullscreen').checked);
       // Resolver la versión del loader antes de guardar: única fuente de verdad.
       let loaderVersion = S.npLoaderVersion || '';
       if (S.npLoader && S.npLoader !== 'Vanilla'){
@@ -1335,7 +1347,12 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
       if (S.skins.length >= 4){ toast('Máximo 4 skins', true); return; }
       const fi = Q('#skinfile'); if (fi) fi.click();
     }
-    else if (a=='skinedit'){ editorOpen = true; }
+    else if (a=='skinnew'){ editorNew = true; editorOpen = true; }
+    else if (a=='skinedit'){
+      if (S.sk < 0){ toast('Elegí una skin primero.', true); return; }
+      editorNew = false;
+      editorOpen = true;
+    }
     else if (a=='nickfocus'){ const n = Q('#nick'); if (n){ n.focus(); n.select(); } }
     else if (a=='ms'){
       S.ml = true; msCancelled = false; render();
@@ -1354,23 +1371,6 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     }
     else if (a=='mscopy'){ try { await navigator.clipboard.writeText(d.code); toast('Código copiado.'); } catch(err){} }
     else if (a=='mso'){ invoke('ms_logout').catch(()=>{}); S.ms = false; render(); }
-    else if (a=='updask'){ S.appUpdateAsk = true; render(); }
-    else if (a=='updcancel'){ if (e.target !== b) return; S.appUpdateAsk = false; render(); }
-    else if (a=='updlater'){ S.appUpdate = null; S.appUpdateAsk = false; render(); }
-    else if (a=='updpage'){ invoke('plugin:opener|open_url', { url: 'https://github.com/lautarolopez748-wq/Obsidia-Launcher/releases/latest' }).catch(()=>{}); }
-    else if (a=='updinstall'){
-      if (S.appUpdateBusy) return;
-      S.appUpdateBusy = true; render();
-      try {
-        // En Windows el updater lanza el instalador NSIS con /UPDATE y cierra
-        // la app: se actualiza sobre la instalación existente y se relanza sola.
-        await invoke('install_app_update');
-      } catch(err){
-        S.appUpdateBusy = false;
-        toast('No se pudo actualizar: '+err, true);
-        render();
-      }
-    }
   }
 
   function onChange(e){
@@ -1394,7 +1394,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
           const prev = S.sk;
           S.skins.push(url); S.sk = S.skins.length - 1;
           if (!saveSkins()){ S.skins.pop(); S.sk = prev; render(); return; }
-          metaAppend(S.skmodel);
+          metaAppend(S.skmodel, f.name.replace(/\.png$/i, ''));
           render(); applySkinToGame();
         };
         img.onerror = () => toast('No se pudo leer la imagen.', true);
@@ -1407,7 +1407,6 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     else if (e.target && e.target.id=='np-loader') S.npLoader = e.target.value;
     else if (e.target && e.target.id=='np-ram') S.npRam = +e.target.value || 4;
     else if (e.target && e.target.id=='np-java') S.npJava = e.target.value;
-    else if (e.target && e.target.id=='np-block') S.npBlock = e.target.value;
     else if (e.target && e.target.id=='np-fullscreen') S.npFullscreen = !!e.target.checked;
     else if (e.target && e.target.id && String(e.target.id).startsWith('oblab-')){ oblabHandleChange(oblabCtx(), e); }
   }
@@ -1442,40 +1441,6 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
 
   function oblabCtx(){ return { S:()=>S, P:()=>P, Q, invoke, render, toast, inst, versions:()=>VERSIONS, confirm: (m)=>confirm(m), loadProfiles }; }
 
-  // ───────────── Aviso de actualización ─────────────
-  // No intrusivo: banner en Inicio con "Actualizar ahora" (si ya está
-  // instalado, se actualiza in-place) o "Ver descarga" (si no lo está).
-  function updateBanner(){
-    const u = S.appUpdate;
-    if (!u) return '';
-    const dow = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>';
-    return `<div class="gl upd">
-      <div class="upd-ic">${dow}</div>
-      <div class="upd-t"><b>Nueva versión de Obsidia: v${esc(u.version)}</b>
-      <span>${u.installed ? 'Se actualiza sobre la instalación existente, sin reinstalar de cero.' : 'Descargá la versión nueva desde la página de releases.'}</span></div>
-      <div class="upd-a">
-        ${u.installed
-          ? '<button class="ib" style="margin:0" data-act="updask">Actualizar ahora</button>'
-          : '<button class="ib" style="margin:0" data-act="updpage">Ver descarga</button>'}
-        <button class="sec" data-act="updlater">Seguir en esta versión</button>
-      </div>
-    </div>`;
-  }
-
-  function updateModal(){
-    const u = S.appUpdate;
-    if (!u || !S.appUpdateAsk) return '';
-    return `<div class="md-back" data-act="updcancel"><div class="md gl" style="width:min(480px,94vw);padding:26px;display:flex;flex-direction:column;gap:14px">
-      <h2 style="margin:0">Actualizar Obsidia</h2>
-      <div class="mu">Se descarga la versión <b>v${esc(u.version)}</b> y se aplica sobre tu instalación actual. Obsidia se cierra y se vuelve a abrir sola al terminar.</div>
-      ${u.body ? `<div class="mu" style="max-height:150px;overflow:auto;white-space:pre-wrap;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,.04)">${esc(u.body)}</div>` : ''}
-      <div style="display:flex;gap:10px;justify-content:flex-end">
-        <button class="sec" style="height:42px" data-act="updcancel">Cancelar</button>
-        <button class="ib" style="margin:0;height:42px;padding:0 22px" data-act="updinstall" ${S.appUpdateBusy ? 'disabled' : ''}>${S.appUpdateBusy ? 'Descargando…' : 'Instalar y reiniciar'}</button>
-      </div>
-    </div></div>`;
-  }
-
   function render(){
     const view = Q('#view');
     if (!view) return;
@@ -1494,8 +1459,22 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     if (S.np) html += npModal();
     if (S.msc) html += msModal();
     if (S.plan) html += planModal();
-    if (S.appUpdateAsk) html += updateModal();
+    // El selector de bloques es un componente Svelte: se desmonta antes de
+    // reemplazar el innerHTML y se vuelve a montar si el modal está abierto.
+    if (blockPickerInst) { try { unmount(blockPickerInst); } catch(e){} blockPickerInst = null; }
     view.innerHTML = html;
+    const bpHost = view.querySelector('#block-picker-host');
+    if (bpHost) {
+      blockPickerInst = mount(BlockPicker, {
+        target: bpHost,
+        props: {
+          value: S.npBlock || '',
+          options: BLOCKS,
+          // Solo actualiza el estado: el valor se guarda al crear/editar.
+          onchange: (v) => { S.npBlock = v; }
+        }
+      });
+    }
     if (wrapEl) wrapEl.scrollTop = wrapScroll;
     view.querySelectorAll('[data-scroll]').forEach(n => {
       if (Object.prototype.hasOwnProperty.call(scrolls, n.dataset.scroll)) n.scrollTop = scrolls[n.dataset.scroll];
@@ -1580,7 +1559,8 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
         if (S.tab === 'mods') refreshGrid();
       }
     } catch(e){ /* pre-plan opcional: no bloquear */ }
-    finally { if (!S.busy[slug]) delete S.progress[key]; if (S.tab === 'mods') refreshGrid(); }
+    // Sin refresh acá: reconstruir la grilla con el mouse encima del botón
+    // dispara mouseover→mouseout→mouseover en bucle (parpadeo) y se pierde el clic.
   }
 
   function onPrePlanMouseOver(e){
@@ -1589,6 +1569,8 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     const slug = b.dataset.slug;
     if (!slug) return;
     const instance = inst();
+    // Si ya está pre-planificado no hay nada que hacer: evita timers inútiles.
+    if (S.prePlans.find(x => x && x.key === `${slug}|${instance}`)) return;
     prePlanTimer = setTimeout(() => { prePlanMod(slug, instance); prePlanTimer = null; }, 250);
   }
 
@@ -1626,7 +1608,11 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     listen('install-progress', ev => {
       const { stage, slug, instance, done, total } = ev.payload || {};
       if (!slug) return;
-      S.progress[`${slug}|${instance}`] = { stage, done, total };
+      const key = `${slug}|${instance}`;
+      // Estado final (done === total): limpiar en vez de dejarlo fijo, o el
+      // botón Instalar quedaría deshabilitado para siempre.
+      if (total > 0 && done >= total) delete S.progress[key];
+      else S.progress[key] = { stage, done, total };
       if (S.tab === 'mods') refreshGrid();
     }).then(u => { progressUn = u; }).catch(() => { progressUn = null; });
     // Pre-planificación al pasar el mouse sobre botones "Instalar" de mods.
@@ -1674,12 +1660,6 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     #app > aside{width:236px;flex:none;padding:28px 18px 22px;display:flex;flex-direction:column;gap:28px;border-right:1px solid rgba(255,255,255,.045);background:transparent;position:sticky;top:38px;height:calc(100vh - 38px);align-self:flex-start}
     .logo{display:flex;align-items:center;gap:11px;padding:0 10px;font:600 20px/1 Sora,Inter,system-ui,sans-serif;letter-spacing:-.02em}
     .logo img{display:block;width:32px;height:auto;flex:none}
-    .upd{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:14px 16px;border-color:rgba(139,92,246,.35)}
-    .upd-ic{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:10px;background:rgba(139,92,246,.16);color:#C4B5FD}
-    .upd-t{flex:1;min-width:200px;display:flex;flex-direction:column;gap:2px}
-    .upd-t b{font-size:13.5px}
-    .upd-t span{font-size:12px;color:var(--mu)}
-    .upd-a{display:flex;gap:8px;flex-wrap:wrap}
     nav{display:flex;flex-direction:column;gap:2px}
     nav button{display:flex;align-items:center;gap:12px;height:42px;padding:0 12px;border:0;border-radius:11px;background:transparent;color:#A9A5B8;font-size:13.5px;transition:background .15s,color .15s;text-align:left}
     nav button svg{flex:none;opacity:.75}
@@ -2104,8 +2084,10 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     .oblab-page .thumb b{font-size:16px;line-height:1.3}
     .oblab-page .meta{display:flex;gap:7px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--mu)}
     .oblab-page .tag{padding:2px 9px;border-radius:999px;background:rgba(255,255,255,.06);color:#CFCBDC}
-    .oblab-page .foot{display:flex;gap:8px;margin-top:auto}
-    .oblab-page .foot .ib{flex:1;margin-top:0;height:38px;padding:0 20px}
+    .oblab-page .foot{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto}
+    .oblab-page .foot .ib{flex:1;min-width:0;margin-top:0;height:38px;padding:0 14px}
+    .oblab-page .foot .btn{flex:1;min-width:0;padding:0 14px}
+    .oblab-page .foot .mb{flex:none}
     .oblab-page .btn{height:38px;padding:0 18px;border-radius:11px;font-weight:600;font-size:13px;color:#fff;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.13);transition:background .15s}
     .oblab-page .btn:hover{background:rgba(255,255,255,.12)}
     .oblab-page .mb{width:38px;height:38px;flex:none;padding:0;border-radius:9px;border:1px solid var(--bd);background:rgba(255,255,255,.06);color:#F87171;display:grid;place-items:center}
@@ -2176,9 +2158,14 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
 </div></div>
 <Toast />
 
+{#if appUpdateInfo}
+  <UpdatePopup info={appUpdateInfo} onclose={() => { appUpdateInfo = null; }} />
+{/if}
+
 {#if editorOpen}
   <SkinEditorOverlay
-    initialSkinId={S.sk >= 0 ? slotIdAt(S.sk) : null}
+    initialSkinId={!editorNew && S.sk >= 0 ? slotIdAt(S.sk) : null}
+    skinName={!editorNew && S.sk >= 0 ? (slotNameAt(S.sk) || null) : null}
     onEditorSave={onEditorSave}
     onclose={() => (editorOpen = false)}
   />

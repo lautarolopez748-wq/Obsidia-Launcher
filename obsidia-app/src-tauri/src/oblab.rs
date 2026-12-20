@@ -623,8 +623,81 @@ pub fn inspect_pack(path: &Path) -> Result<OblabPackInfo, String> {
                 icon: None,
             })
         }
-        _ => Err("El archivo debe ser .oblab o .mrpack".to_string()),
+        "zip" => inspect_zip(path),
+        _ => Err("El archivo debe ser .oblab, .mrpack o .zip".to_string()),
     }
+}
+
+/// Lee un campo de texto de `pack-info.json` ignorando nulos o tipos raros.
+fn zip_pack_info(info: Option<&serde_json::Value>, key: &str) -> Option<String> {
+    info.and_then(|v| v.get(key))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Inspecciona un `.zip` genérico exportado por Obsidia: `mods/`, overrides en
+/// la raíz, `pack-info.json` e `icon.png`.
+fn inspect_zip(path: &Path) -> Result<OblabPackInfo, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} no es un archivo", path.display()));
+    }
+    if meta.len() > MAX_PACK_BYTES {
+        return Err("El paquete supera 2 GB".to_string());
+    }
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("ZIP inválido: {e}"))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err("El paquete tiene demasiadas entradas".to_string());
+    }
+
+    let mut mods = 0usize;
+    let mut info: Option<serde_json::Value> = None;
+    let mut icon: Option<Vec<u8>> = None;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().to_string();
+        if name.starts_with("mods/") && name.to_lowercase().ends_with(".jar") {
+            mods += 1;
+        } else if name == "pack-info.json" {
+            if entry.size() > MAX_MANIFEST_BYTES {
+                return Err("pack-info.json es demasiado grande".to_string());
+            }
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            info = serde_json::from_slice(&buf).ok();
+        } else if name == "icon.png" {
+            if entry.size() as usize > MAX_ICON_BYTES {
+                return Err("El icono supera 1 MB".to_string());
+            }
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            icon = Some(buf);
+        }
+    }
+
+    let name = zip_pack_info(info.as_ref(), "name").unwrap_or_else(|| {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Modpack")
+            .to_string()
+    });
+    Ok(OblabPackInfo {
+        format: "zip".to_string(),
+        name,
+        version: zip_pack_info(info.as_ref(), "version"),
+        summary: zip_pack_info(info.as_ref(), "summary"),
+        minecraft: zip_pack_info(info.as_ref(), "minecraft").unwrap_or_default(),
+        loader: zip_pack_info(info.as_ref(), "loader").unwrap_or_default(),
+        loader_version: zip_pack_info(info.as_ref(), "loader_version"),
+        mods,
+        icon: icon.as_deref().and_then(base64_png),
+    })
 }
 
 // ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ ExportaciÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â³n ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬
@@ -1484,6 +1557,61 @@ pub async fn check_updates(
     })
 }
 
+/// Copia `mods/` y `.obsidia/mods.json` a `obsidia/backups/<instancia>/<timestamp>/`
+/// antes de actualizar una instancia in-place. Si algo falla, la actualización
+/// no debe continuar: es preferible no tocar nada que actualizar sin respaldo.
+fn backup_before_update(paths: &Paths, instance: &str, dir: &Path) -> Result<PathBuf, String> {
+    let base = paths.obsidia.join("backups").join(instance);
+    fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let stamp = now_secs();
+    let mut dest = base.join(&stamp);
+    let mut suffix = 1u32;
+    while dest.exists() {
+        dest = base.join(format!("{stamp}-{suffix}"));
+        suffix += 1;
+        if suffix > 1000 {
+            return Err("No se pudo generar una carpeta de respaldo única".to_string());
+        }
+    }
+    fs::create_dir_all(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+
+    let mods = dir.join("mods");
+    if mods.exists() {
+        copy_dir_plain(&mods, &dest.join("mods"))?;
+    }
+    let index = dir.join(".obsidia").join("mods.json");
+    if index.exists() {
+        let target = dest.join(".obsidia").join("mods.json");
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        fs::copy(&index, &target)
+            .map_err(|e| format!("{} -> {}: {e}", index.display(), target.display()))?;
+    }
+    Ok(dest)
+}
+
+/// Copia recursiva que nunca sigue junctions ni symlinks.
+fn copy_dir_plain(src: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if crate::paths::is_reparse_meta(&meta) {
+            continue;
+        }
+        let target = dest.join(entry.file_name());
+        if meta.is_dir() {
+            copy_dir_plain(&path, &target)?;
+        } else if meta.is_file() {
+            fs::copy(&path, &target)
+                .map_err(|e| format!("{} -> {}: {e}", path.display(), target.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Aplica un plan de actualizaciÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â³n: crea una instancia nueva o actualiza la
 /// existente. `selected` contiene los nombres de archivo que el usuario decidiÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â³
 /// incluir.
@@ -1516,6 +1644,10 @@ pub async fn apply_update(
     }
 
     let dir = paths.instance_dir(instance)?;
+    // Respaldo obligatorio antes de tocar la instancia. `apply_update` siempre
+    // opera in-place (el modo "new" no está implementado en esta función), así
+    // que se respalda antes de cualquier cambio, sea cual sea el modo pedido.
+    let backup = backup_before_update(paths, instance, &dir)?;
     let profiles = crate::read_json_list::<Profile>(&paths.profiles_file())?;
     let mut profile = profiles
         .iter()
@@ -1642,7 +1774,10 @@ pub async fn apply_update(
             for f in &temp_files {
                 let _ = fs::remove_file(f);
             }
-            return Err(format!("No se pudo aplicar la actualizaciÃƒÂ³n: {e}"));
+            return Err(format!(
+                "No se pudo aplicar la actualizaciÃƒÂ³n: {e}. El respaldo quedó en {}",
+                backup.display()
+            ));
         }
     }
 
@@ -1877,8 +2012,238 @@ pub async fn import_pack(
             );
             Ok(id)
         }
-        _ => Err("El archivo debe ser .oblab o .mrpack".to_string()),
+        "zip" => import_zip(paths, path, instance_name),
+        _ => Err("El archivo debe ser .oblab, .mrpack o .zip".to_string()),
     }
+}
+
+/// Rol de una entrada dentro de un `.zip` genérico.
+enum ZipRole {
+    /// Jar de `mods/` con su nombre de archivo ya validado.
+    Mod(String),
+    /// Override relativo seguro que se escribe en la instancia.
+    Override(PathBuf),
+    /// Metadatos leídos aparte o entrada ignorada.
+    Skip,
+}
+
+/// Plan de importación de un `.zip` genérico: metadatos y rol por entrada.
+struct ZipImportPlan {
+    info: Option<serde_json::Value>,
+    info_bytes: Option<Vec<u8>>,
+    icon: Option<Vec<u8>>,
+    roles: Vec<ZipRole>,
+}
+
+/// Recorre el ZIP validando rutas y clasificando cada entrada. No escribe nada.
+fn plan_zip_import(archive: &mut ZipArchive<fs::File>) -> Result<ZipImportPlan, String> {
+    if archive.len() > MAX_ENTRIES {
+        return Err("El paquete tiene demasiadas entradas".to_string());
+    }
+    let mut plan = ZipImportPlan {
+        info: None,
+        info_bytes: None,
+        icon: None,
+        roles: Vec::with_capacity(archive.len()),
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut total = 0u64;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        if !entry.is_file() && !entry.is_dir() {
+            return Err(format!("Entrada ZIP no admitida: {}", entry.name()));
+        }
+        let name = entry.name().to_string();
+        if entry.is_dir() || name.ends_with('/') {
+            plan.roles.push(ZipRole::Skip);
+            continue;
+        }
+        total = total.saturating_add(entry.size());
+        if total > MAX_PACK_BYTES {
+            return Err("El contenido descomprimido supera 2 GB".to_string());
+        }
+        if name == "pack-info.json" {
+            if entry.size() > MAX_MANIFEST_BYTES {
+                return Err("pack-info.json es demasiado grande".to_string());
+            }
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            plan.info = serde_json::from_slice(&buf).ok();
+            plan.info_bytes = Some(buf);
+            plan.roles.push(ZipRole::Skip);
+            continue;
+        }
+        if name == "icon.png" {
+            if entry.size() as usize > MAX_ICON_BYTES {
+                return Err("El icono supera 1 MB".to_string());
+            }
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+            plan.icon = Some(buf);
+            plan.roles.push(ZipRole::Skip);
+            continue;
+        }
+        if let Some(rest) = name.strip_prefix("mods/") {
+            if !rest.to_lowercase().ends_with(".jar") {
+                plan.roles.push(ZipRole::Skip);
+                continue;
+            }
+            safe_filename(rest)?;
+            if !seen.insert(format!("mods/{}", rest.to_lowercase())) {
+                return Err(format!("Entrada ZIP duplicada: {name}"));
+            }
+            plan.roles.push(ZipRole::Mod(rest.to_string()));
+            continue;
+        }
+        let rel = safe_relative(&name)?;
+        let first = rel
+            .components()
+            .next()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .unwrap_or_default();
+        if first.eq_ignore_ascii_case(".obsidia") {
+            return Err(format!("Ruta protegida en el ZIP: {name}"));
+        }
+        if !seen.insert(rel.to_string_lossy().replace('\\', "/").to_lowercase()) {
+            return Err(format!("Entrada ZIP duplicada: {name}"));
+        }
+        plan.roles.push(ZipRole::Override(rel));
+    }
+    Ok(plan)
+}
+
+/// Extrae el plan a la instancia. `mods/` ya viene validado con
+/// `safe_filename` y el resto con `safe_relative`; además se comprueba que
+/// ningún destino escape de la instancia ni pase por un junction (p. ej.
+/// `saves`, que apunta a la carpeta compartida).
+fn extract_zip_import(
+    archive: &mut ZipArchive<fs::File>,
+    plan: &ZipImportPlan,
+    dir: &Path,
+    loader: &str,
+    minecraft: &str,
+) -> Result<(), String> {
+    let mut entries: Vec<ContentEntry> = Vec::new();
+    for (i, role) in plan.roles.iter().enumerate() {
+        let dest = match role {
+            ZipRole::Skip => continue,
+            ZipRole::Mod(filename) => dir.join("mods").join(filename),
+            ZipRole::Override(rel) => dir.join(rel),
+        };
+        crate::paths::ensure_inside(dir, &dest)?;
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        let mut out = fs::File::create(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| format!("{}: {e}", dest.display()))?;
+
+        if let ZipRole::Mod(filename) = role {
+            entries.push(ContentEntry {
+                slug: format!("local:{filename}"),
+                project_id: None,
+                version_id: "unknown".to_string(),
+                filename: filename.clone(),
+                sha1: None,
+                loader: (!loader.is_empty()).then(|| loader.to_string()),
+                mc_version: (!minecraft.is_empty()).then(|| minecraft.to_string()),
+                icon_url: None,
+                source: "local".to_string(),
+                managed_by_obsidia: true,
+            });
+        }
+    }
+    if !entries.is_empty() {
+        content::write_index(dir, "mods", &entries)?;
+    }
+    Ok(())
+}
+
+/// Importa un `.zip` genérico creando una instancia nueva con sus mods,
+/// overrides, icono y `pack-info.json`.
+fn import_zip(paths: &Paths, path: &Path, instance_name: &str) -> Result<String, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} no es un archivo", path.display()));
+    }
+    if meta.len() > MAX_PACK_BYTES {
+        return Err("El paquete supera 2 GB".to_string());
+    }
+    let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| format!("ZIP inválido: {e}"))?;
+    let plan = plan_zip_import(&mut archive)?;
+
+    let name = instance_name.trim();
+    let base_id = modpack_manager::validate_instance_name(name)?;
+    let profiles = crate::read_json_list::<Profile>(&paths.profiles_file())?;
+    let mut id = base_id.clone();
+    let mut counter = 1u32;
+    while profiles.iter().any(|p| p.id.as_deref() == Some(id.as_str()))
+        || profiles.iter().any(|p| p.name == name)
+    {
+        id = format!("{base_id}-{counter}");
+        counter += 1;
+        if counter > 1000 {
+            return Err("No se pudo generar un identificador de instancia único".to_string());
+        }
+    }
+
+    let info = plan.info.as_ref();
+    let minecraft = zip_pack_info(info, "minecraft").unwrap_or_default();
+    if !minecraft.is_empty() {
+        crate::check_mc_version(&minecraft)?;
+    }
+    let loader = zip_pack_info(info, "loader")
+        .and_then(|l| {
+            loader_version::SUPPORTED_LOADERS
+                .iter()
+                .find(|s| s.eq_ignore_ascii_case(&l))
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_default();
+    let loader_version = zip_pack_info(info, "loader_version")
+        .filter(|_| !loader.is_empty() && !loader.eq_ignore_ascii_case("Vanilla"));
+
+    let profile = Profile {
+        name: name.to_string(),
+        version: minecraft.clone(),
+        username: "Jugador".to_string(),
+        ram: "4G".to_string(),
+        java_path: None,
+        loader: (!loader.is_empty()).then(|| loader.clone()),
+        loader_version,
+        fullscreen: false,
+        id: Some(id.clone()),
+        block: None,
+        schema: 2,
+        created_at: Some(crate::now_string()),
+        origin: Some("oblab-import".to_string()),
+    };
+    instances::create_instance(paths, profile)?;
+    let dir = paths.instance_dir(&id)?;
+
+    let result = extract_zip_import(&mut archive, &plan, &dir, &loader, &minecraft).and_then(|()| {
+        let obsidia = dir.join(".obsidia");
+        fs::create_dir_all(&obsidia).map_err(|e| format!("{}: {e}", obsidia.display()))?;
+        if let Some(icon) = &plan.icon {
+            let icon_path = obsidia.join("oblab-icon.png");
+            fs::write(&icon_path, icon).map_err(|e| format!("{}: {e}", icon_path.display()))?;
+        }
+        if let Some(bytes) = &plan.info_bytes {
+            let info_path = obsidia.join("pack-info.json");
+            fs::write(&info_path, bytes).map_err(|e| format!("{}: {e}", info_path.display()))?;
+        }
+        Ok(())
+    });
+    if let Err(e) = result {
+        return Err(match instances::delete_instance(paths, id.clone()) {
+            Ok(()) => format!("No se pudo importar el .zip: {e}"),
+            Err(del) => format!(
+                "No se pudo importar el .zip: {e}. Además no se pudo deshacer la instancia: {del}"
+            ),
+        });
+    }
+    Ok(id)
 }
 
 /// Corrige el ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â­ndice de mods de una instancia importada usando el manifiesto.

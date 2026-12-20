@@ -10,6 +10,7 @@
     loadSkinById,
     loadSkins,
     saveSkin,
+    updateSkin,
     updateThumb,
     type SkinRecord
   } from './launcher-store';
@@ -253,7 +254,12 @@
   }
 
   async function handleSaveClick(): Promise<void> {
-    const raw = prompt('Nombre de la skin:');
+    // Si se cargó una skin de la biblioteca, guardar la actualiza en el lugar
+    // (mismo id y slot) en vez de agregar una copia nueva.
+    const editing = selectedLibraryId
+      ? gallery.find((g) => g.id === selectedLibraryId) || null
+      : null;
+    const raw = prompt('Nombre de la skin:', editing ? editing.name : '');
     // Cancelar el diálogo no debe bloquear el botón ni mostrar error.
     if (raw === null) return;
     const name = raw.trim();
@@ -279,13 +285,15 @@
         // La entrada se guarda igual, con placeholder en la galería.
         console.warn('No se pudo generar la miniatura de la skin:', thumbErr);
       }
-      // Resuelve cuando la transacción IndexedDB ya confirmó el guardado.
-      const record = await saveSkin(name, model, pngBlob, thumbBlob);
-      alert(`Skin "${name}" guardada en la biblioteca (id ${record.id.slice(0, 8)}…).`);
-      // El id es el del registro recién guardado (no el de la paleta):
+      // Resuelve cuando la escritura del almacén ya confirmó el guardado.
+      const record = editing
+        ? await updateSkin(editing.id, name, model, pngBlob, thumbBlob)
+        : await saveSkin(name, model, pngBlob, thumbBlob);
+      alert(editing ? `Skin "${name}" actualizada.` : `Skin "${name}" guardada en la biblioteca (id ${record.id.slice(0, 8)}…).`);
+      // El id es el del registro guardado (no el de la paleta):
       // el lanzador lo resuelve al slot para aplicar la skin al juego.
       onsave?.({ skinId: record.id, model, color: hex });
-      // Refresco automático de la galería con la entrada nueva.
+      // Refresco automático de la galería con la entrada nueva o actualizada.
       await refreshLibrary();
     } catch (err) {
       alert(describeSaveError(err));
@@ -682,6 +690,7 @@
               class="tool"
               class:active={tool === t.id}
               aria-label={t.label}
+              title={t.label}
               aria-pressed={tool === t.id}
               onclick={() => (tool = t.id)}
             >
@@ -692,6 +701,7 @@
           <button
             class="tool"
             aria-label="Deshacer"
+            title="Deshacer"
             disabled={!canUndo}
             onclick={() => historyApi?.undo()}
           >
@@ -702,6 +712,7 @@
           <button
             class="tool"
             aria-label="Rehacer"
+            title="Rehacer"
             disabled={!canRedo}
             onclick={() => historyApi?.redo()}
           >

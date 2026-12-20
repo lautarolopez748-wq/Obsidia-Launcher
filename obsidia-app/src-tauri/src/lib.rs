@@ -38,6 +38,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static MIGRATION_PRESERVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Tarea de descarga/instalación de la actualización en curso (para cancelar).
+static UPDATE_TASK: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
 use tauri::{Emitter, Manager};
 use tokio::task::JoinSet;
 
@@ -2655,8 +2657,7 @@ async fn search_modpacks(
 
 /// Modrinth devuelve primero lo más nuevo, alphas y betas incluidas: se prefiere la
 /// primera versión estable y solo si no hay ninguna se usa la primera de la lista.
-fn pick_version(versions: &[serde_json::Value]) -> Option<&serde_json::Value> {
-    versions
+fn pick_version(versions: &[serde_json::Value]) -> Option<&serde_json::Value> {    versions
         .iter()
         .find(|v| v.get("version_type").and_then(|t| t.as_str()) == Some("release"))
         .or_else(|| versions.first())
@@ -2705,6 +2706,24 @@ async fn fetch_compatible_version(
     pick_version(versions)
         .cloned()
         .ok_or_else(|| format!("No hay una versión compatible de {slug}"))
+}
+
+/// Metadatos de una versión EXACTA de Modrinth por id.
+/// Se usa cuando una dependencia obligatoria fija `version_id` (ej. Iris
+/// exige una versión concreta de Sodium): se instala esa, no la más nueva.
+async fn fetch_version_by_id(
+    client: &reqwest::Client,
+    version_id: &str,
+) -> Result<serde_json::Value, String> {
+    let resp = client
+        .get(format!("https://api.modrinth.com/v2/version/{version_id}"))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Modrinth no encontró la versión {version_id}"));
+    }
+    resp.json().await.map_err(|e| e.to_string())
 }
 
 fn version_file(version: &serde_json::Value) -> Result<(String, String, Option<String>), String> {
@@ -2824,8 +2843,9 @@ async fn collect_candidates(
     let mut candidates: std::collections::HashMap<String, dependencies::VersionMetadata> =
         std::collections::HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut queue: VecDeque<String> = VecDeque::new();
-    queue.push_back(root_slug.to_string());
+    // Cada entrada lleva la versión EXIGIDA por la dependencia padre (si la fija).
+    let mut queue: VecDeque<(String, Option<String>)> = VecDeque::new();
+    queue.push_back((root_slug.to_string(), None));
     seen.insert(root_slug.to_string());
 
     const PARALLELISM: usize = 8;
@@ -2834,21 +2854,29 @@ async fn collect_candidates(
 
     // Lanzar las primeras PARALLELISM tareas.
     for _ in 0..PARALLELISM {
-        let Some(slug) = queue.pop_front() else { break };
+        let Some((slug, required_version)) = queue.pop_front() else { break };
         let client = client.clone();
         let slug_owned = slug.clone();
         let mc = mc_version.to_string();
         let ld = loader.to_string();
         set.spawn(async move {
-            let version = fetch_compatible_version(&client, &slug_owned, &mc, &ld).await?;
+            // Con versión fijada se consulta ESA versión exacta; si ya no existe
+            // en Modrinth, se cae a la compatible para no bloquear el plan.
+            let version = match required_version.as_deref() {
+                Some(vid) => match fetch_version_by_id(&client, vid).await {
+                    Ok(v) => v,
+                    Err(_) => fetch_compatible_version(&client, &slug_owned, &mc, &ld).await?,
+                },
+                None => fetch_compatible_version(&client, &slug_owned, &mc, &ld).await?,
+            };
             let meta = version_metadata(&version)?;
-            let deps: Vec<String> = meta
+            let deps: Vec<(String, Option<String>)> = meta
                 .dependencies
                 .iter()
                 .filter(|d| d.dependency_type == "required")
-                .map(|d| d.project_id.clone())
+                .map(|d| (d.project_id.clone(), d.version_id.clone()))
                 .collect();
-            Ok::<(String, dependencies::VersionMetadata, Vec<String>), String>((
+            Ok::<(String, dependencies::VersionMetadata, Vec<(String, Option<String>)>), String>((
                 slug_owned, meta, deps,
             ))
         });
@@ -2861,28 +2889,39 @@ async fn collect_candidates(
             Ok(inner) => match inner {
                 Ok((slug, meta, deps)) => {
                     candidates.insert(slug.clone(), meta);
-                    for dep in deps {
+                    for (dep, vid) in deps {
                         if seen.insert(dep.clone()) {
-                            queue.push_back(dep);
+                            queue.push_back((dep, vid));
                         }
                     }
                     // Reponer con la siguiente del cola si hay.
-                    if let Some(next_slug) = queue.pop_front() {
+                    if let Some((next_slug, next_required)) = queue.pop_front() {
                         let client = client.clone();
                         let next_owned = next_slug.clone();
                         let mc = mc_version.to_string();
                         let ld = loader.to_string();
                         set.spawn(async move {
-                            let version =
-                                fetch_compatible_version(&client, &next_owned, &mc, &ld).await?;
+                            let version = match next_required.as_deref() {
+                                Some(vid) => match fetch_version_by_id(&client, vid).await {
+                                    Ok(v) => v,
+                                    Err(_) => {
+                                        fetch_compatible_version(&client, &next_owned, &mc, &ld)
+                                            .await?
+                                    }
+                                },
+                                None => {
+                                    fetch_compatible_version(&client, &next_owned, &mc, &ld)
+                                        .await?
+                                }
+                            };
                             let meta = version_metadata(&version)?;
-                            let deps: Vec<String> = meta
+                            let deps: Vec<(String, Option<String>)> = meta
                                 .dependencies
                                 .iter()
                                 .filter(|d| d.dependency_type == "required")
-                                .map(|d| d.project_id.clone())
+                                .map(|d| (d.project_id.clone(), d.version_id.clone()))
                                 .collect();
-                            Ok::<(String, dependencies::VersionMetadata, Vec<String>), String>((
+                            Ok::<(String, dependencies::VersionMetadata, Vec<(String, Option<String>)>), String>((
                                 next_owned, meta, deps,
                             ))
                         });
@@ -3091,7 +3130,7 @@ pub struct PlanResult {
 /// Guarda los metadatos resueltos en un caché temporal asociado a `plan_id`.
 #[tauri::command]
 async fn plan_mod_dependencies(
-    app: tauri::AppHandle,
+    _app: tauri::AppHandle,
     paths: tauri::State<'_, Paths>,
     slug: String,
     mc_version: String,
@@ -3099,10 +3138,11 @@ async fn plan_mod_dependencies(
     instance: String,
 ) -> Result<PlanResult, String> {
     let paths = paths.inner().clone();
-    install_progress(&app, "resolving", &slug, &instance, 0, 1);
+    // Sin eventos de progreso: es una planificación silenciosa (pre-plan al
+    // pasar el mouse). Si emitiera "resolving", el botón Instalar quedaría
+    // deshabilitado para siempre al no recibir un estado final.
     let (plan, candidates) =
         plan_mod_dependencies_inner(&paths, &slug, &mc_version, &loader, &instance).await?;
-    install_progress(&app, "resolving", &slug, &instance, 1, 1);
 
     let plan_id = plan_cache_next_id();
     plan_cache_cleanup();
@@ -4099,7 +4139,7 @@ fn oblab_pick_pack(app: tauri::AppHandle) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
     app.dialog()
         .file()
-        .add_filter("Modpack", &["oblab", "mrpack"])
+        .add_filter("Modpack", &["oblab", "mrpack", "zip"])
         .blocking_pick_file()
         .and_then(|p| p.into_path().ok())
         .map(|p| p.to_string_lossy().to_string())
@@ -4332,8 +4372,14 @@ async fn check_app_update(app: tauri::AppHandle) -> Result<Option<AppUpdateInfo>
     }
 }
 
-/// Descarga e instala la actualización in-place (NSIS con /UPDATE: conserva la
-/// instalación existente) y cierra la app para que el instalador la actualice.
+/// Descarga la actualización emitiendo progreso real (`app-update-progress`)
+/// y, al terminar, la instala (`app-update-installing` → `app-update-restarting`).
+///
+/// En Windows `install()` lanza el instalador NSIS y cierra este proceso: la
+/// app vuelve a abrirse sola gracias al flag `/R` del instalador. Por eso el
+/// estado "Reiniciando" y la reapertura no dependen del pop-up.
+/// Cancelar solo es posible durante la descarga (`cancel_app_update`): una vez
+/// iniciada la instalación, el proceso termina.
 #[tauri::command(async)]
 async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
     use tauri_plugin_updater::UpdaterExt;
@@ -4343,10 +4389,59 @@ async fn install_app_update(app: tauri::AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or("No hay actualización disponible")?;
-    update
-        .download_and_install(|_chunk, _total| {}, || {})
-        .await
-        .map_err(|e| format!("No se pudo instalar la actualización: {e}"))
+
+    let app_task = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        let mut done: u64 = 0;
+        let app_progress = app_task.clone();
+        let download = update
+            .download(
+                move |chunk, total| {
+                    done += chunk as u64;
+                    let _ = app_progress.emit(
+                        "app-update-progress",
+                        serde_json::json!({ "done": done, "total": total }),
+                    );
+                },
+                || {},
+            )
+            .await;
+        match download {
+            Ok(bytes) => {
+                let _ = app_task.emit("app-update-installing", ());
+                // Antes de instalar: el instalador se lanza y este proceso
+                // se cierra; /R del NSIS vuelve a abrir Obsidia.
+                let _ = app_task.emit("app-update-restarting", ());
+                if let Err(e) = update.install(bytes) {
+                    let _ = app_task.emit("app-update-error", e.to_string());
+                }
+            }
+            Err(e) => {
+                let _ = app_task.emit("app-update-error", e.to_string());
+            }
+        }
+        if let Ok(mut slot) = UPDATE_TASK.lock() {
+            *slot = None;
+        }
+    });
+    let mut slot = UPDATE_TASK.lock().map_err(|e| e.to_string())?;
+    if let Some(old) = slot.take() {
+        old.abort();
+    }
+    *slot = Some(handle);
+    Ok(())
+}
+
+/// Cancela la descarga de la actualización en curso (no la instalación ya
+/// iniciada). La descarga es en memoria: al abortar no queda ningún archivo
+/// parcial ni estado inconsistente.
+#[tauri::command]
+fn cancel_app_update() {
+    if let Ok(mut slot) = UPDATE_TASK.lock() {
+        if let Some(handle) = slot.take() {
+            handle.abort();
+        }
+    }
 }
 
 
@@ -4428,6 +4523,7 @@ pub fn run() {
             oblab_playtime,
             check_app_update,
             install_app_update,
+            cancel_app_update,
             app_is_installed,
             oblab_list_mods,
             oblab_mod_icons,

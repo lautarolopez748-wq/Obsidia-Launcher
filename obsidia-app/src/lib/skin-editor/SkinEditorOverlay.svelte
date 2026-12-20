@@ -5,9 +5,11 @@
   // Al cerrarse, el editor se desmonta y libera su contexto WebGL.
   import SkinEditor from './SkinEditor.svelte';
 
-  let { onclose, initialSkinId = null, onEditorSave = () => {} }: {
+  let { onclose, initialSkinId = null, skinName = null, onEditorSave = () => {} }: {
     onclose: () => void;
     initialSkinId?: string | null;
+    // Nombre de la skin abierta (null al crear una nueva desde cero).
+    skinName?: string | null;
     onEditorSave?: (info: { skinId: string; model: 'classic' | 'slim' }) => Promise<void>;
   } = $props();
 </script>
@@ -20,7 +22,7 @@
   <div class="se-body">
     <SkinEditor
       title="Editor de skins — Obsidia Custom"
-      subtitle="Editando: Explorador azul"
+      subtitle={skinName ? `Editando: ${skinName}` : 'Skin nueva'}
       {initialSkinId}
       onsave={(s) => void onEditorSave({ skinId: s.skinId, model: s.model })}
       onselect={() => {}}

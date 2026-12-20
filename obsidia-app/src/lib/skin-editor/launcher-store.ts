@@ -58,6 +58,8 @@ interface MetaEntry {
   id: string;
   model: SkinModel;
   createdAt: number;
+  // Nombre elegido por el usuario al guardar ("Skin N" si nunca se guardó uno).
+  name?: string;
 }
 
 function generateId(): string {
@@ -106,6 +108,7 @@ function readMeta(): MetaEntry[] {
           id: e.id,
           model: e.model === 'slim' ? 'slim' : 'classic',
           createdAt: typeof e.createdAt === 'number' ? e.createdAt : 0,
+          ...(typeof e.name === 'string' && e.name.trim() ? { name: e.name.trim() } : {}),
         });
       } else {
         out.push({ id: generateId(), model: globalModel(), createdAt: 0 });
@@ -173,7 +176,7 @@ async function dataUrlToBlob(dataUrl: string, id: string): Promise<Blob> {
 // ---- API del editor (misma superficie que `library.ts`) ----------------
 
 export async function saveSkin(
-  _name: string,
+  name: string,
   model: SkinModel,
   pngBlob: Blob,
   thumbBlob?: Blob
@@ -185,7 +188,12 @@ export async function saveSkin(
     throw new LibraryError('limit', 'Máximo 4 skins: borrá una para guardar otra.');
   }
   const id = generateId();
-  const entry: MetaEntry = { id, model: model === 'slim' ? 'slim' : 'classic', createdAt: Date.now() };
+  const entry: MetaEntry = {
+    id,
+    model: model === 'slim' ? 'slim' : 'classic',
+    createdAt: Date.now(),
+    ...(name.trim() ? { name: name.trim() } : {}),
+  };
   skins.push(dataUrl);
   meta.push(entry);
   writeSkinsAndMeta(skins, meta);
@@ -193,7 +201,44 @@ export async function saveSkin(
   blobCache.set(id, pngBlob);
   return {
     id,
-    name: `Skin ${skins.length}`,
+    name: entry.name || `Skin ${skins.length}`,
+    model: entry.model,
+    pngBlob,
+    createdAt: entry.createdAt,
+    schemaVersion: 1,
+    thumbBlob,
+  };
+}
+
+// Reemplaza una skin existente (edición en el lugar): mismo id y posición,
+// textura, nombre y modelo nuevos. Así editar no consume un slot extra.
+export async function updateSkin(
+  id: string,
+  name: string,
+  model: SkinModel,
+  pngBlob: Blob,
+  thumbBlob?: Blob
+): Promise<SkinRecord> {
+  const dataUrl = await blobToDataUrl(pngBlob);
+  const skins = readSkinsDataUrls();
+  const meta = alignedMeta(skins);
+  const i = meta.findIndex((m) => m.id === id);
+  if (i < 0 || i >= skins.length) {
+    throw new LibraryError('corrupt', 'La skin que estabas editando ya no existe.');
+  }
+  skins[i] = dataUrl;
+  const entry: MetaEntry = {
+    ...meta[i],
+    model: model === 'slim' ? 'slim' : 'classic',
+    ...(name.trim() ? { name: name.trim() } : {}),
+  };
+  meta[i] = entry;
+  writeSkinsAndMeta(skins, meta);
+  blobCache.set(id, pngBlob);
+  if (thumbBlob) thumbCache.set(id, thumbBlob);
+  return {
+    id,
+    name: entry.name || `Skin ${i + 1}`,
     model: entry.model,
     pngBlob,
     createdAt: entry.createdAt,
@@ -210,7 +255,7 @@ export async function loadSkins(): Promise<SkinRecord[]> {
     const m = meta[i];
     records.push({
       id: m.id,
-      name: `Skin ${i + 1}`,
+      name: (m.name && m.name.trim()) || `Skin ${i + 1}`,
       model: m.model,
       pngBlob: await dataUrlToBlob(skins[i], m.id),
       createdAt: m.createdAt,
@@ -229,7 +274,7 @@ export async function loadSkinById(id: string): Promise<SkinRecord | null> {
   const m = meta[i];
   return {
     id: m.id,
-    name: `Skin ${i + 1}`,
+    name: (m.name && m.name.trim()) || `Skin ${i + 1}`,
     model: m.model,
     pngBlob: await dataUrlToBlob(skins[i], m.id),
     createdAt: m.createdAt,
@@ -280,16 +325,33 @@ export function slotIdAt(index: number): string | null {
   }
 }
 
+// Nombre guardado del slot en el índice dado ("Skin N" si no tiene).
+export function slotNameAt(index: number): string {
+  try {
+    const skins = readSkinsDataUrls();
+    if (index < 0 || index >= skins.length) return '';
+    const m = alignedMeta(skins)[index];
+    return (m && m.name && m.name.trim()) || `Skin ${index + 1}`;
+  } catch {
+    return '';
+  }
+}
+
 // Añade una entrada al meta cuando el lanzador agrega una skin sin pasar
 // por el editor (subida de PNG en Mi cuenta).
-export function metaAppend(model: SkinModel): void {
+export function metaAppend(model: SkinModel, name?: string): void {
   try {
     const skins = readSkinsDataUrls();
     const meta = alignedMeta(skins);
     const i = skins.length - 1;
     if (i < 0) return;
     if (meta.length <= i || meta[i] === undefined || meta[i] === null) {
-      meta[i] = { id: generateId(), model: model === 'slim' ? 'slim' : 'classic', createdAt: Date.now() };
+      meta[i] = {
+        id: generateId(),
+        model: model === 'slim' ? 'slim' : 'classic',
+        createdAt: Date.now(),
+        ...(name && name.trim() ? { name: name.trim() } : {}),
+      };
       writeMeta(meta);
     }
   } catch {
