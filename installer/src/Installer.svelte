@@ -7,7 +7,14 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { onMount } from 'svelte';
 
-  const appWindow = getCurrentWindow();
+  // Acceso perezoso a la ventana: en el navegador (preview) no existe y no debe romper el render.
+  const win = () => {
+    try {
+      return getCurrentWindow();
+    } catch (e) {
+      return null;
+    }
+  };
 
   type Info = { version: string; payload: boolean; default_dir: string };
 
@@ -73,11 +80,19 @@
   }
 
   async function finish() {
-    await appWindow.close().catch(() => {});
+    const w = win();
+    if (!w) return;
+    await w.close().catch(() => {});
   }
 
-  const close = () => appWindow.close().catch(() => {});
-  const minimize = () => appWindow.minimize().catch(() => {});
+  const close = () => {
+    const w = win();
+    if (w) w.close().catch(() => {});
+  };
+  const minimize = () => {
+    const w = win();
+    if (w) w.minimize().catch(() => {});
+  };
 </script>
 
 <div class="shell">
