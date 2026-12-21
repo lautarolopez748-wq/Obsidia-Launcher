@@ -1,4 +1,4 @@
-//! Gestor de instalaciÃ³n de modpacks (Bloque D).
+//! Gestor de instalación de modpacks (Bloque D).
 //!
 //! Orquesta el flujo completo:
 //! 1. Descargar o leer el archivo `.mrpack`.
@@ -8,7 +8,7 @@
 //! 4. Descargar e instalar archivos del modpack usando el motor del Bloque C.
 //!
 //! Reutiliza `instances::create_instance`, `install_fabric`/`install_forge`
-//! (vÃ­a lÃ³gica interna compartida) y `mrpack_install::install_modpack_files`
+//! (vía lógica interna compartida) y `mrpack_install::install_modpack_files`
 //! sin modificarlos.
 
 use crate::instances;
@@ -30,7 +30,7 @@ use tauri::Emitter;
 use tokio::fs;
 use zip::ZipArchive;
 
-// Dominios de descarga permitidos (misma lista que el Bloque B y especificaciÃ³n de Modrinth).
+// Dominios de descarga permitidos (misma lista que el Bloque B y especificación de Modrinth).
 const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "cdn.modrinth.com",
     "github.com",
@@ -40,15 +40,15 @@ const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
 const MAX_REDIRECTS: usize = 5;
 const CHUNK_SIZE: usize = 64 * 1024;
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Tokens de cancelaciÃ³n â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Tokens de cancelación -----
 
-/// Tokens de cancelaciÃ³n por instancia. Permite al frontend solicitar la
-/// cancelaciÃ³n de una instalaciÃ³n en curso.
+/// Tokens de cancelación por instancia. Permite al frontend solicitar la
+/// cancelación de una instalación en curso.
 static INSTALL_CANCEL_TOKENS: OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>,
 > = OnceLock::new();
 
-/// Obtiene (creando si es necesario) el token de cancelaciÃ³n para una instancia.
+/// Obtiene (creando si es necesario) el token de cancelación para una instancia.
 fn cancel_token(instance_id: &str) -> Arc<AtomicBool> {
     let map = INSTALL_CANCEL_TOKENS
         .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -59,7 +59,7 @@ fn cancel_token(instance_id: &str) -> Arc<AtomicBool> {
         .clone()
 }
 
-/// Elimina el token de cancelaciÃ³n de una instancia (llamado al finalizar).
+/// Elimina el token de cancelación de una instancia (llamado al finalizar).
 fn remove_cancel_token(instance_id: &str) {
     if let Some(map) = INSTALL_CANCEL_TOKENS.get() {
         let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
@@ -67,8 +67,8 @@ fn remove_cancel_token(instance_id: &str) {
     }
 }
 
-/// Guarda un token de cancelaciÃ³n y lo elimina automÃ¡ticamente al caer en
-/// desuso (incluso ante pÃ¡nico o error temprano).
+/// Guarda un token de cancelación y lo elimina automáticamente al caer en
+/// desuso (incluso ante pánico o error temprano).
 struct CancelTokenGuard {
     instance_id: String,
 }
@@ -79,7 +79,7 @@ impl Drop for CancelTokenGuard {
     }
 }
 
-/// Solicita la cancelaciÃ³n de la instalaciÃ³n de una instancia.
+/// Solicita la cancelación de la instalación de una instancia.
 pub fn request_cancel(instance_id: &str) -> bool {
     if let Some(map) = INSTALL_CANCEL_TOKENS.get() {
         let guard = map.lock().unwrap_or_else(|e| e.into_inner());
@@ -91,29 +91,29 @@ pub fn request_cancel(instance_id: &str) -> bool {
     false
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Cliente HTTP seguro â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Cliente HTTP seguro -----
 
-/// Crea una polÃ­tica de redirecciÃ³n que valida cada salto (mÃ¡ximo 5, solo HTTPS, hosts permitidos).
+/// Crea una política de redirección que valida cada salto (máximo 5, solo HTTPS, hosts permitidos).
 fn redirect_policy() -> Policy {
     let max_redirects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let max = max_redirects.clone();
     Policy::custom(move |attempt| {
         let count = max.fetch_add(1, Ordering::Relaxed);
         if count >= MAX_REDIRECTS {
-            return attempt.error(format!("Demasiadas redirecciones (mÃ¡ximo {MAX_REDIRECTS})"));
+            return attempt.error(format!("Demasiadas redirecciones (máximo {MAX_REDIRECTS})"));
         }
         let url = attempt.url();
         let scheme = url.scheme().to_string();
         let host = url.host_str().unwrap_or("").to_string();
         let _ = url;
         if scheme != "https" {
-            return attempt.error("redirecciÃ³n a HTTP no permitida");
+            return attempt.error("redirección a HTTP no permitida");
         }
         if !ALLOWED_DOWNLOAD_HOSTS
             .iter()
             .any(|&h| h.eq_ignore_ascii_case(&host))
         {
-            return attempt.error(format!("host de redirecciÃ³n no permitido: {host}"));
+            return attempt.error(format!("host de redirección no permitido: {host}"));
         }
         attempt.follow()
     })
@@ -129,12 +129,12 @@ fn create_secure_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("No se pudo crear el cliente HTTP: {e}"))
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Descarga de .mrpack desde Modrinth â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Descarga de .mrpack desde Modrinth -----
 
 /// Elige, entre las versiones publicadas del proyecto, la primera compatible con
-/// la instancia (versiÃ³n de Minecraft y loader).
+/// la instancia (versión de Minecraft y loader).
 ///
-/// Devuelve `None` si ninguna versiÃ³n publicada coincide. En ese caso el comando
+/// Devuelve `None` si ninguna versión publicada coincide. En ese caso el comando
 /// que crea instancias nuevas ignora el resultado, y el flujo hacia una instancia
 /// existente devuelve un error claro sin escribir nada.
 async fn pick_modpack_version_for_profile(
@@ -152,7 +152,7 @@ async fn pick_modpack_version_for_profile(
 
     if !resp.status().is_success() {
         return Err(format!(
-            "Modrinth respondiÃ³ HTTP {} al listar versiones",
+            "Modrinth respondió HTTP {} al listar versiones",
             resp.status().as_u16()
         ));
     }
@@ -160,11 +160,11 @@ async fn pick_modpack_version_for_profile(
     let json: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| format!("Respuesta JSON invÃ¡lida de Modrinth: {e}"))?;
+        .map_err(|e| format!("Respuesta JSON inválida de Modrinth: {e}"))?;
 
     let versions = json
         .as_array()
-        .ok_or("Modrinth no devolviÃ³ una lista de versiones")?;
+        .ok_or("Modrinth no devolvió una lista de versiones")?;
 
     let wanted_mc = profile.version.trim();
     let wanted_loader = profile
@@ -206,7 +206,7 @@ async fn pick_modpack_version_for_profile(
 
 /// Descarga el archivo `.mrpack` de un proyecto de Modrinth a un archivo temporal.
 ///
-/// Si `version_id` es `Some`, se consulta esa versiÃ³n especÃ­fica.
+/// Si `version_id` es `Some`, se consulta esa versión específica.
 /// Si es `None`, se obtiene la lista de versiones y se toma la primera.
 async fn download_modpack_from_modrinth(
     client: &reqwest::Client,
@@ -232,7 +232,7 @@ async fn download_modpack_from_modrinth(
 
     if !resp.status().is_success() {
         return Err(format!(
-            "Modrinth respondiÃ³ HTTP {} al consultar versiÃ³n",
+            "Modrinth respondió HTTP {} al consultar versión",
             resp.status().as_u16()
         ));
     }
@@ -240,9 +240,9 @@ async fn download_modpack_from_modrinth(
     let json: serde_json::Value = resp
         .json()
         .await
-        .map_err(|e| format!("Respuesta JSON invÃ¡lida de Modrinth: {e}"))?;
+        .map_err(|e| format!("Respuesta JSON inválida de Modrinth: {e}"))?;
 
-    // Si se pidiÃ³ una versiÃ³n especÃ­fica, `json` es un objeto. Si no, es un array.
+    // Si se pidió una versión específica, `json` es un objeto. Si no, es un array.
     let version = if version_id.is_some() {
         json
     } else {
@@ -256,13 +256,13 @@ async fn download_modpack_from_modrinth(
     let files = version
         .get("files")
         .and_then(|f| f.as_array())
-        .ok_or("La versiÃ³n no trae archivos")?;
+        .ok_or("La versión no trae archivos")?;
 
     let primary = files
         .iter()
         .find(|f| f.get("primary").and_then(|p| p.as_bool()).unwrap_or(false))
         .or_else(|| files.first())
-        .ok_or("La versiÃ³n no tiene archivos")?;
+        .ok_or("La versión no tiene archivos")?;
 
     let file_url = primary
         .get("url")
@@ -336,17 +336,17 @@ async fn download_modpack_from_modrinth(
     Ok(())
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ InstalaciÃ³n de loader â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Instalación de loader -----
 
 /// Instala el loader (Fabric/Forge) en el almacenamiento compartido (`.minecraft`),
-/// no dentro de la instancia. El instalador escribe los metadatos de versiÃ³n y
+/// no dentro de la instancia. El instalador escribe los metadatos de versión y
 /// bibliotecas en `.minecraft/versions/` y `.minecraft/libraries/`, que es donde
-// El instalador escribe los metadatos de versiÃ³n y
+// El instalador escribe los metadatos de versión y
 // bibliotecas en `.minecraft/versions/` y `.minecraft/libraries/`, que es donde
 // `launcher::launch` los busca al iniciar.
 ///
-/// NeoForge y Quilt no tienen instalador en esta versiÃ³n de Obsidia: se devuelve
-/// un error claro en lugar de simular una instalaciÃ³n exitosa.
+/// NeoForge y Quilt no tienen instalador en esta versión de Obsidia: se devuelve
+/// un error claro en lugar de simular una instalación exitosa.
 pub(crate) async fn install_loader_to_instance(
     app: &tauri::AppHandle,
     minecraft_dir: &Path,
@@ -357,7 +357,7 @@ pub(crate) async fn install_loader_to_instance(
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
     if cancelled.load(Ordering::Relaxed) {
-        return Err("InstalaciÃ³n cancelada".to_string());
+        return Err("Instalación cancelada".to_string());
     }
 
     match loader {
@@ -445,7 +445,7 @@ pub(crate) async fn install_loader_to_instance(
             };
 
             if !crate::only_chars(&lv, &['.', '-', '_']) {
-                return Err("VersiÃ³n de Forge invÃ¡lida".to_string());
+                return Err("Versión de Forge inválida".to_string());
             }
 
             let url = format!(
@@ -457,7 +457,7 @@ pub(crate) async fn install_loader_to_instance(
 
             if cancelled.load(Ordering::Relaxed) {
                 let _ = fs::remove_file(&installer_path);
-                return Err("InstalaciÃ³n cancelada".to_string());
+                return Err("Instalación cancelada".to_string());
             }
 
             let java =
@@ -466,7 +466,7 @@ pub(crate) async fn install_loader_to_instance(
                 })?;
 
             if cancelled.load(Ordering::Relaxed) {
-                return Err("InstalaciÃ³n cancelada".to_string());
+                return Err("Instalación cancelada".to_string());
             }
 
             let mut child = crate::new_cmd(&java)
@@ -484,13 +484,13 @@ pub(crate) async fn install_loader_to_instance(
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = fs::remove_file(&installer_path);
-                    return Err("InstalaciÃ³n cancelada".to_string());
+                    return Err("Instalación cancelada".to_string());
                 }
                 match child.try_wait() {
                     Ok(Some(status)) => {
                         if !status.success() {
                             return Err(format!(
-                                "Forge install failed (cÃ³digo {})",
+                                "Forge install failed (código {})",
                                 status.code().unwrap_or(-1)
                             ));
                         }
@@ -506,10 +506,10 @@ pub(crate) async fn install_loader_to_instance(
             let _ = fs::remove_file(&installer_path);
         }
         "NeoForge" => {
-            return Err("NeoForge no tiene instalador en esta versiÃ³n de Obsidia".to_string());
+            return Err("NeoForge no tiene instalador en esta versión de Obsidia".to_string());
         }
         "Quilt" => {
-            return Err("Quilt no tiene instalador en esta versiÃ³n de Obsidia".to_string());
+            return Err("Quilt no tiene instalador en esta versión de Obsidia".to_string());
         }
         "Vanilla" => {}
         _ => return Err(format!("Loader no soportado: {loader}")),
@@ -518,42 +518,42 @@ pub(crate) async fn install_loader_to_instance(
     Ok(())
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ ValidaciÃ³n de identificador de instancia â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Validación de identificador de instancia -----
 
 /// Valida el slug de un proyecto de Modrinth antes de usarlo en una URL.
 fn validate_project_slug(slug: &str) -> Result<(), String> {
     if slug.is_empty() || slug.contains("..") || slug.contains('/') || slug.contains('\\') {
-        return Err("Slug de proyecto invÃ¡lido".to_string());
+        return Err("Slug de proyecto inválido".to_string());
     }
     Ok(())
 }
 
-/// Genera un identificador de instancia vÃ¡lido a partir de un nombre.
-/// Rechaza nombres vacÃ­os, `legacy` y caracteres no permitidos.
+/// Genera un identificador de instancia válido a partir de un nombre.
+/// Rechaza nombres vacíos, `legacy` y caracteres no permitidos.
 pub(crate) fn validate_instance_name(name: &str) -> Result<String, String> {
     if name.trim().is_empty() {
-        return Err("El nombre de la instancia no puede estar vacÃ­o".to_string());
+        return Err("El nombre de la instancia no puede estar vacío".to_string());
     }
     let id = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect::<String>();
     if id.is_empty() {
-        return Err("El nombre de la instancia no contiene caracteres vÃ¡lidos".to_string());
+        return Err("El nombre de la instancia no contiene caracteres válidos".to_string());
     }
     if id.eq_ignore_ascii_case("legacy") {
-        return Err("\"legacy\" estÃ¡ reservado".to_string());
+        return Err("\"legacy\" está reservado".to_string());
     }
     Ok(id)
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ OrquestaciÃ³n principal â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Orquestación principal -----
 
-/// Ejecuta la instalaciÃ³n completa de un modpack desde un archivo `.mrpack` ya leÃ­do.
+/// Ejecuta la instalación completa de un modpack desde un archivo `.mrpack` ya leído.
 ///
 /// Flujo:
-/// 1. Validar nombre de instancia y crear ID Ãºnico.
-/// 2. Crear token de cancelaciÃ³n (antes de cualquier operaciÃ³n).
+/// 1. Validar nombre de instancia y crear ID único.
+/// 2. Crear token de cancelación (antes de cualquier operación).
 /// 3. Crear el perfil y la instancia (sistema existente).
 /// 4. Instalar el loader (Fabric/Forge) en `.minecraft` (compartido).
 /// 5. Descargar e instalar archivos del modpack (motor del Bloque C).
@@ -569,7 +569,7 @@ pub(crate) async fn install_modpack_orchestrate(
     // Validar nombre de instancia
     let base_id = validate_instance_name(&instance_name)?;
 
-    // Generar ID Ãºnico (evitar colisiones con instancias existentes)
+    // Generar ID único (evitar colisiones con instancias existentes)
     let profiles = crate::read_json_list::<crate::Profile>(&paths.profiles_file())?;
     let mut instance_id = base_id.clone();
     let mut counter = 1u32;
@@ -581,30 +581,30 @@ pub(crate) async fn install_modpack_orchestrate(
         instance_id = format!("{base_id}-{counter}");
         counter += 1;
         if counter > 1000 {
-            return Err("No se pudo generar un identificador de instancia Ãºnico".to_string());
+            return Err("No se pudo generar un identificador de instancia único".to_string());
         }
     }
 
     // Extraer MC version y loader del manifiesto
     let mc_version = mrpack::minecraft_version(mrpack)
-        .ok_or_else(|| "El modpack no declara versiÃ³n de Minecraft".to_string())?;
+        .ok_or_else(|| "El modpack no declara versión de Minecraft".to_string())?;
     let loader = mrpack::detected_loader(mrpack).ok_or_else(|| {
         "El modpack no declara un loader (Fabric/Forge/NeoForge/Quilt)".to_string()
     })?;
 
-    // Resolver versiÃ³n del loader
+    // Resolver versión del loader
     let loader_version_opt = loader_version::resolve_loader_version(loader, mc_version)
         .ok()
         .flatten();
 
-    // Crear token de cancelaciÃ³n ANTES de cualquier operaciÃ³n de escritura o descarga.
+    // Crear token de cancelación ANTES de cualquier operación de escritura o descarga.
     let cancelled = cancel_token(&instance_id);
     let _guard = CancelTokenGuard {
         instance_id: instance_id.clone(),
     };
 
-    // Crear el perfil. `profile.version` se conserva como versiÃ³n de Minecraft;
-    // `profile.loader_version` almacena la versiÃ³n del loader. El lanzador
+    // Crear el perfil. `profile.version` se conserva como versión de Minecraft;
+    // `profile.loader_version` almacena la versión del loader. El lanzador
     // (`launch_instance_inner`) resuelve el ID completo del loader al iniciar.
     let profile = crate::Profile {
         name: instance_name.clone(),
@@ -631,7 +631,7 @@ pub(crate) async fn install_modpack_orchestrate(
         .map_err(|e| format!("No se pudo obtener el directorio de la instancia: {e}"))?;
     let minecraft_dir = paths.minecraft.clone();
 
-    // Instalar el loader (con cancelaciÃ³n)
+    // Instalar el loader (con cancelación)
     install_loader_to_instance(
         &app,
         &minecraft_dir,
@@ -643,7 +643,7 @@ pub(crate) async fn install_modpack_orchestrate(
     )
     .await
     .map_err(|e| {
-        // Si falla la instalaciÃ³n del loader, limpiar la instancia creada
+        // Si falla la instalación del loader, limpiar la instancia creada
         let _ = instances::delete_instance(paths, instance_id.clone());
         e
     })?;
@@ -651,7 +651,7 @@ pub(crate) async fn install_modpack_orchestrate(
     // Selected optionals
     let selected_optionals: HashSet<String> = selected_optionals.into_iter().collect();
 
-    // Instalar archivos del modpack (motor del Bloque C, con cancelaciÃ³n)
+    // Instalar archivos del modpack (motor del Bloque C, con cancelación)
     let result = install_modpack_files(
         Some(app),
         &mrpack.name,
@@ -664,7 +664,7 @@ pub(crate) async fn install_modpack_orchestrate(
     .await;
 
     if let Err(e) = &result {
-        // Si falla la instalaciÃ³n de archivos, limpiar la instancia
+        // Si falla la instalación de archivos, limpiar la instancia
         let _ = instances::delete_instance(paths, instance_id.clone());
     }
 
@@ -674,17 +674,17 @@ pub(crate) async fn install_modpack_orchestrate(
 /// Verifica que una instancia existente sea compatible con un modpack.
 ///
 /// No modifica la instancia ni su perfil. Devuelve un mensaje claro cuando la
-/// versiÃ³n de Minecraft o el loader no coinciden con lo que exige el modpack.
+/// versión de Minecraft o el loader no coinciden con lo que exige el modpack.
 fn validate_modpack_compatibility(mrpack: &Mrpack, profile: &crate::Profile) -> Result<(), String> {
     let mc_version = mrpack::minecraft_version(mrpack)
-        .ok_or_else(|| "El modpack no declara versiÃ³n de Minecraft".to_string())?;
+        .ok_or_else(|| "El modpack no declara versión de Minecraft".to_string())?;
     let required_loader = mrpack::detected_loader(mrpack)
         .ok_or_else(|| "El modpack no declara un loader (Fabric/Forge/NeoForge/Quilt)".to_string())?;
 
     let instance_version = profile.version.trim();
     if !instance_version.is_empty() && instance_version != mc_version {
         return Err(format!(
-            "El modpack requiere Minecraft {mc_version} y la instancia \"{}\" usa {instance_version}. ElegÃ­ una instancia compatible o creÃ¡ una nueva.",
+            "El modpack requiere Minecraft {mc_version} y la instancia \"{}\" usa {instance_version}. Elegí una instancia compatible o creá una nueva.",
             profile.name
         ));
     }
@@ -692,7 +692,7 @@ fn validate_modpack_compatibility(mrpack: &Mrpack, profile: &crate::Profile) -> 
     let instance_loader = profile.loader.as_deref().unwrap_or("Vanilla");
     if !instance_loader.eq_ignore_ascii_case(required_loader) {
         return Err(format!(
-            "El modpack requiere {required_loader} y la instancia \"{}\" usa {instance_loader}. ElegÃ­ una instancia compatible o creÃ¡ una nueva.",
+            "El modpack requiere {required_loader} y la instancia \"{}\" usa {instance_loader}. Elegí una instancia compatible o creá una nueva.",
             profile.name
         ));
     }
@@ -722,7 +722,7 @@ async fn install_modpack_into_existing(
         .instance_dir(instance_id)
         .map_err(|e| format!("No se pudo obtener el directorio de la instancia: {e}"))?;
 
-    // Token de cancelaciÃ³n por instancia, igual que en el flujo de creaciÃ³n.
+    // Token de cancelación por instancia, igual que en el flujo de creación.
     let cancelled = cancel_token(instance_id);
     let _guard = CancelTokenGuard {
         instance_id: instance_id.to_string(),
@@ -744,12 +744,12 @@ async fn install_modpack_into_existing(
     Ok(instance_id.to_string())
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Comandos Tauri â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Comandos Tauri -----
 
 /// Comando Tauri: instala un modpack de Modrinth como una nueva instancia.
 ///
 /// `project_slug`: slug del proyecto en Modrinth.
-/// `version_id`: ID de versiÃ³n opcional. Si no se provee, se usa la primera disponible.
+/// `version_id`: ID de versión opcional. Si no se provee, se usa la primera disponible.
 /// `instance_name`: nombre de la nueva instancia.
 /// `selected_optionals`: rutas de archivos opcionales seleccionados por el usuario.
 #[tauri::command(async)]
@@ -778,7 +778,7 @@ pub async fn install_modpack_from_modrinth(
 
     let client = create_secure_client()?;
 
-    // Descargar .mrpack de Modrinth (con cancelaciÃ³n)
+    // Descargar .mrpack de Modrinth (con cancelación)
     // Necesitamos un token temporal para esta descarga; se crea uno ligero.
     let download_cancelled = Arc::new(AtomicBool::new(false));
     download_modpack_from_modrinth(
@@ -792,9 +792,9 @@ pub async fn install_modpack_from_modrinth(
 
     // Leer y validar el .mrpack
     let mrpack = mrpack::read_mrpack(&zip_path)
-        .map_err(|e| format!("El paquete .mrpack no es vÃ¡lido: {e}"))?;
+        .map_err(|e| format!("El paquete .mrpack no es válido: {e}"))?;
 
-    // Orquestar instalaciÃ³n
+    // Orquestar instalación
     let result = install_modpack_orchestrate(
         app,
         &paths,
@@ -813,12 +813,12 @@ pub async fn install_modpack_from_modrinth(
 
 /// Comando Tauri: instala un modpack de Modrinth dentro de una instancia existente.
 ///
-/// No crea instancias ni modifica el perfil. Si la versiÃ³n de Minecraft o el
+/// No crea instancias ni modifica el perfil. Si la versión de Minecraft o el
 /// loader del modpack no coinciden con la instancia, devuelve un error claro
 /// sin escribir nada.
 ///
 /// `project_slug`: slug del proyecto en Modrinth.
-/// `version_id`: ID de versiÃ³n opcional. Si no se provee, se usa la primera disponible.
+/// `version_id`: ID de versión opcional. Si no se provee, se usa la primera disponible.
 /// `instance_id`: ID de la instancia ya seleccionada por el usuario.
 /// `selected_optionals`: rutas de archivos opcionales seleccionados por el usuario.
 #[tauri::command(async)]
@@ -860,8 +860,8 @@ pub async fn install_modpack_into_instance(
 
     let client = create_secure_client()?;
 
-    // Si no se pidiÃ³ una versiÃ³n concreta, elegir una publicada que coincida con
-    // la instancia. AsÃ­ un modpack con varias versiones instala la compatible.
+    // Si no se pidió una versión concreta, elegir una publicada que coincida con
+    // la instancia. Así un modpack con varias versiones instala la compatible.
     let resolved_version = match version_id {
         Some(v) => Some(v),
         None => pick_modpack_version_for_profile(&client, &project_slug, &profile).await?,
@@ -870,7 +870,7 @@ pub async fn install_modpack_into_instance(
         Some(v) => v,
         None => {
             return Err(format!(
-                "El modpack no tiene ninguna versiÃ³n compatible con la instancia \"{}\" (Minecraft {} Â· {}). No se modificÃ³ la instancia.",
+                "El modpack no tiene ninguna versión compatible con la instancia \"{}\" (Minecraft {} · {}). No se modificó la instancia.",
                 profile.name,
                 profile.version.trim(),
                 profile.loader.as_deref().unwrap_or("Vanilla")
@@ -898,7 +898,7 @@ pub async fn install_modpack_into_instance(
         Ok(m) => m,
         Err(e) => {
             let _ = fs::remove_file(&zip_path).await;
-            return Err(format!("El paquete .mrpack no es vÃ¡lido: {e}"));
+            return Err(format!("El paquete .mrpack no es válido: {e}"));
         }
     };
 
@@ -942,9 +942,9 @@ pub async fn install_modpack_from_local(
 
     // Leer y validar el .mrpack
     let mrpack = mrpack::read_mrpack(zip_path)
-        .map_err(|e| format!("El paquete .mrpack no es vÃ¡lido: {e}"))?;
+        .map_err(|e| format!("El paquete .mrpack no es válido: {e}"))?;
 
-    // Orquestar instalaciÃ³n
+    // Orquestar instalación
     install_modpack_orchestrate(
         app,
         &paths,
@@ -956,21 +956,21 @@ pub async fn install_modpack_from_local(
     .await
 }
 
-/// Comando Tauri: solicita la cancelaciÃ³n de una instalaciÃ³n de modpack en curso.
+/// Comando Tauri: solicita la cancelación de una instalación de modpack en curso.
 ///
-/// `instance_id`: identificador de la instancia cuya instalaciÃ³n se desea cancelar.
+/// `instance_id`: identificador de la instancia cuya instalación se desea cancelar.
 #[tauri::command]
 pub fn cancel_modpack_install(instance_id: String) -> Result<(), String> {
     if request_cancel(&instance_id) {
         Ok(())
     } else {
         Err(format!(
-            "No hay ninguna instalaciÃ³n activa para {instance_id}"
+            "No hay ninguna instalación activa para {instance_id}"
         ))
     }
 }
 
-// â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ Pruebas â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ----- Pruebas -----
 
 #[cfg(test)]
 mod tests {
@@ -1013,7 +1013,7 @@ mod tests {
         assert!(token.load(Ordering::Relaxed));
 
         remove_cancel_token("test-instance");
-        // DespuÃ©s de eliminar, obtener un nuevo token deberÃ­a empezar en false
+        // Después de eliminar, obtener un nuevo token debería empezar en false
         let token2 = cancel_token("test-instance");
         assert!(!token2.load(Ordering::Relaxed));
     }
@@ -1025,8 +1025,8 @@ mod tests {
 
     #[test]
     fn redirect_policy_limite_saltos() {
-        // La polÃ­tica se construye sin panic y tiene un lÃ­mite de redirecciones
-        // incorporado (mÃ¡ximo 5). No hay forma directa de probar Policy::custom
+        // La política se construye sin panic y tiene un límite de redirecciones
+        // incorporado (máximo 5). No hay forma directa de probar Policy::custom
         // sin hacer una request HTTP real, pero verificamos que se construye.
         let _policy = redirect_policy();
     }
