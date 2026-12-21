@@ -18,10 +18,152 @@ import { defaultOblabState, oblabView, oblabScan, oblabLoadMods, oblabHandleActi
 import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
 
   // ───────────── Estado ─────────────
+  /**
+   * @typedef {Object} Profile
+   * @property {string} n
+   * @property {string} version
+   * @property {string} loader
+   * @property {string} [loaderVersion]
+   * @property {number} ram
+   * @property {string} [java]
+   * @property {string} [username]
+   * @property {boolean} fullscreen
+   * @property {string} id
+   * @property {string} block
+   * @property {string} s
+   * @property {string} [name]
+   */
+  /**
+   * @typedef {Object} ServerEntry
+   * @property {string} n
+   * @property {string} a
+   * @property {any} [v]
+   * @property {boolean | null} on
+   * @property {number} pg
+   */
+  /**
+   * @typedef {Object} ContentItem
+   * @property {string} file
+   * @property {string} filename
+   * @property {string} [slug]
+   * @property {string} [icon]
+   * @property {string | null} [icon_url]
+   * @property {boolean} [hay_actualizacion]
+   */
+  /**
+   * @typedef {Object} ResultItem
+   * @property {string} slug
+   * @property {string} title
+   * @property {string | null} [icon_url]
+   * @property {string} [author]
+   * @property {string} [description]
+   * @property {string[]} [categories]
+   * @property {string[]} [loaders]
+   * @property {number} [downloads]
+   * @property {string[]} [versions]
+   * @property {Dep[]} [dependencies]
+   */
+  /**
+   * @typedef {Object} Dep
+   * @property {string} slug
+   * @property {string} filename
+   * @property {boolean} [already_installed]
+   */
+  /**
+   * @typedef {Object} Plan
+   * @property {string} slug
+   * @property {string} filename
+   * @property {Dep[]} [dependencies]
+   */
+  /**
+   * @typedef {Object} PrePlan
+   * @property {string} key
+   * @property {Plan} plan
+   * @property {any} planId
+   * @property {number} ts
+   * @property {string | null} iconUrl
+   */
+  /**
+   * @typedef {Object} AppState
+   * @property {string} tab
+   * @property {number} p
+   * @property {string} sec
+   * @property {string} q
+   * @property {string} f
+   * @property {string} subtab
+   * @property {number | null} pg
+   * @property {string} stage
+   * @property {string} launchErr
+   * @property {string} launchMsg
+   * @property {number} defRam
+   * @property {number} totalRam
+   * @property {Record<string, boolean>} t
+   * @property {string} nick
+   * @property {boolean} ms
+   * @property {boolean} ml
+   * @property {{ user_code: string, verification_uri: string, device_code?: string } | null} msc
+   * @property {string[]} skins
+   * @property {number} sk
+   * @property {'classic' | 'slim'} skmodel
+   * @property {{ name: string, enabled: boolean }[]} pstate
+   * @property {Record<string, Record<string, any>>} filemap
+   * @property {Record<string, string[]>} files
+   * @property {Record<string, ContentItem[]>} content
+   * @property {Record<string, Record<string, string>>} contentIcons
+   * @property {boolean} migratingContent
+   * @property {string} migratedInstance
+   * @property {string} migratingProfile
+   * @property {Record<string, any>} inv
+   * @property {Record<string, Promise<any> | undefined>} invLoading
+   * @property {Record<string, { res: ResultItem[], ts: number }>} searchCache
+   * @property {Record<string, Promise<any> | undefined>} searchPending
+   * @property {Record<string, ResultItem[] | null>} results
+   * @property {boolean} searching
+   * @property {Record<string, string>} searchErr
+   * @property {number} searchSeq
+   * @property {Record<string, boolean | number>} busy
+   * @property {ServerEntry[]} sv
+   * @property {boolean} af
+   * @property {boolean} rf
+   * @property {string | null} es
+   * @property {string} ns
+   * @property {string} na
+   * @property {boolean} np
+   * @property {number} npEdit
+   * @property {string} npName
+   * @property {string} npVersion
+   * @property {string} npLoader
+   * @property {string} npLoaderVersion
+   * @property {number} npRam
+   * @property {string} npJava
+   * @property {string} npErr
+   * @property {boolean} npBusy
+   * @property {boolean} npFullscreen
+   * @property {string} npBlock
+   * @property {{ path: string, version?: string }[]} javas
+   * @property {Plan | null} plan
+   * @property {string} planSlug
+   * @property {any} planKind
+   * @property {any} planId
+   * @property {string} planInstance
+   * @property {boolean} pendingRender
+   * @property {Record<string, { stage?: string, done: number, total: number }>} progress
+   * @property {PrePlan[]} prePlans
+   * @property {Record<string, number>} updateCheckTs
+   * @property {any[]} prePlanPending
+   * @property {{ instance?: string, seconds: number, session_started_at?: number | null }[]} playtime
+   * @property {boolean} isOffline
+   * @property {ReturnType<typeof defaultOblabState>} oblab
+   * @property {ReturnType<typeof setTimeout>} [dt]
+   * @property {ReturnType<typeof setTimeout>} [pt]
+   */
+  /** @type {Profile[]} */
   let P = [];
   let navHtml = '';
   let accHtml = '';
+  /** @type {string[]} */
   let VERSIONS = [];
+  /** @type {AppState} */
   let S = {
     tab:'home', p:0, sec:'mods', q:'', f:'Todos', subtab:'explore',
     pg:null, stage:'version', launchErr:'', launchMsg:'',
@@ -44,6 +186,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   };
 
   // Aviso de actualización (el pop-up vive en UpdatePopup.svelte).
+  /** @type {{ version: string, current_version: string, body?: string | null } | null} */
   let appUpdateInfo = null;
 
   // Bloques del selector de "Nueva instancia": mismos ids que se guardan en el
@@ -51,6 +194,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   const BLOCKS = ['Acacia_Log', 'Amethyst_Block', 'Ancient_Debris', 'Beacon', 'Bedrock', 'Black_Glazed_Terracotta', 'Blue_Glazed_Terracotta', 'Carved_Pumpkin', 'Cherry_Leaves', 'Cherry_Log', 'Chiseled_Polished_Blackstone', 'Command_Block', 'Cracked_Deepslate_Bricks', 'Crafting_Table', 'Deepslate_Diamond_Ore', 'Deepslate_Emerald_Ore', 'Deepslate_Gold_Ore', 'Deepslate_Iron_Ore', 'Diamond_Block', 'Diamond_Ore', 'Iron_Block', 'Iron_Ore', 'Oak_Log', 'Pale_Oak_Log', 'White_Glazed_Terracotta'];
 
   // Instancia montada del selector de bloques dentro del modal de instancia.
+  /** @type {any} */
   let blockPickerInst = null;
 
   // Editor de skins (pantalla superpuesta, fuera del innerHTML de #view).
@@ -72,11 +216,14 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   async function tbClose(){ try { await appWindow.close(); } catch(e){} }
 
   // ───────────── Utilidades ─────────────
+  /** @type {(s: string) => any} */
   const Q = s => document.querySelector(s);
   // Instancia del perfil activo: cada perfil nuevo tiene su carpeta con mods, packs y mundos.
   // Los perfiles viejos (sin id) usan el token explícito "legacy" (.minecraft).
   const inst = () => (P[S.p] && P[S.p].id) || 'legacy';
+  /** @param {number} secs */
   const fmtPlaytime = (secs) => { const h=Math.floor((secs||0)/3600); const m=Math.floor(((secs||0)%3600)/60); return h+' h '+m+' min'; };
+  /** @param {string} id */
   const playtimeOf = (id) => { const e=(S.playtime||[]).find(x=>x.instance===id); return e ? e.seconds + (e.session_started_at ? Math.max(0, Date.now()/1000 - e.session_started_at) : 0) : 0; };
   const newId = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   // Clave de progreso que separa el mismo slug entre distintas instancias.
@@ -87,6 +234,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     if (S.tab === 'mods') refreshGrid();
   }
   // Categorías tal como las nombra Modrinth (facet `categories`).
+  /** @type {Record<string, string>} */
   const CAT = { 'Optimización':'optimization', 'Gráficos':'graphics', 'Utilidades':'utility' };
   // Estado de conexión sin fetch: el CSP del webview bloquea pedidos externos
   // (connect-src ipc: http://ipc.localhost). navigator.onLine + los eventos
@@ -101,11 +249,13 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   onMount(() => {
     // Estado inicial del botón maximizar/restaurar y sincronización al redimensionar.
     appWindow.isMaximized().then(v => { tbMax = v; }).catch(()=>{});
+    /** @type {(() => void) | null} */
     let unResize = null;
     appWindow.onResized(async () => { tbMax = await appWindow.isMaximized(); }).then(un => { unResize = un; }).catch(()=>{});
     // Arrastrar y soltar archivos desde el Explorador (evento nativo de Tauri,
     // disponible porque dragDropEnabled queda activo por defecto). En Oblab se
     // enrutan a la sección abierta.
+    /** @type {(() => void) | null} */
     let unDrop = null;
     getCurrentWebview().onDragDropEvent(async ev => {
       const p = ev.payload || {};
@@ -131,8 +281,9 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   }
   /** @param {string} kind @param {any} map @param {string} [instance] */
   function saveFileMap(kind, map, instance){ try { localStorage.setItem(mapKey(kind, instance), JSON.stringify(map)); } catch(e){} }
+  /** @param {unknown} v */
   const fileName = v => { let x = String(v ?? "").trim(); x = x.replace(/^(?:Mod|Shader(?:pack)?|Resource ?pack|Shaderpack|Resourcepack)\s+instalado:\s*/i, ""); const parts = x.split(/[\\\/]/); return (parts.pop() || x).trim(); };
-  /** @param {string} kind @param {string} slug @param {string} file @param {string} [icon] @param {string} [instance] */
+  /** @param {string} kind @param {string} slug @param {string} file @param {string | null | undefined} [icon] @param {string} [instance] */
   function rememberFile(kind, slug, file, icon, instance){
     if (!slug || !file) return;
     const map = fileMap(kind, instance);
@@ -155,6 +306,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   }
   // Un archivo instalado puede llamarse distinto al slug: primero el mapa guardado en la
   // instalación y después una coincidencia por palabras del slug o del título.
+  /** @param {string} kind @param {string} slug */
   const installedFile = (kind, slug) => {
     const map = (S.filemap && S.filemap[kind]) ? S.filemap[kind] : {};
     const entry = map && map[slug];
@@ -163,10 +315,12 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     return null;
   };
 
+  /** @param {string} kind @param {string} key @param {string} [title] */
   function findFile(kind, key, title){
     const files = S.files[kind] || [];
     const map = fileMap(kind);
     if (map[key] && files.includes((map[key].file || map[key]))) return (map[key].file || map[key]);
+    /** @param {any} file @param {any} k */
     function installedMatches(file, k){
       const ff = norm(file), kk = norm(k);
       if (!ff || !kk || !ff.startsWith(kk)) return false;
@@ -182,6 +336,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     }
     return null;
   }
+  /** @param {string} file @param {string} key @param {string | null | undefined} title */
   function matchesInstalled(file, key, title){
     const ff = norm(file); if (!ff) return false;
     for (const raw of [key, title]){
@@ -192,6 +347,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     }
     return false;
   }
+  /** @param {string} kind @param {string} file */
   function iconFor(kind, file){
     const target = norm(fileName(file));
     const cmap = (S.contentIcons && S.contentIcons[kind]) ? S.contentIcons[kind] : {};
@@ -209,6 +365,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
         if (matchesInstalled(file, slug, '')) return v.icon;
       }
     }
+    /** @param {ResultItem | null | undefined} r */
     const hitIn = r => r && (kind === 'modpacks' && file === r.slug || matchesInstalled(file, r.slug, r.title)) && r.icon_url;
     const rs = (S.results && S.results[kind]) || null;
     if (rs) { const hit = rs.find(hitIn); if (hit) return hit.icon_url; }
@@ -221,10 +378,11 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   }
   const refreshGrid = () => { const g = Q('#grid'); if (g) g.innerHTML = grid(); };
 
+  /** @param {string} msg @param {boolean} [bad] */
   function toast(msg, bad){
     const t = Q('#toast'); if (!t) return;
     t.textContent = msg; t.className = 'toast show' + (bad ? ' bad' : '');
-    clearTimeout(toast.t); toast.t = setTimeout(() => { t.className = 'toast'; }, 5000);
+    clearTimeout(/** @type {any} */ (toast).t); /** @type {any} */ (toast).t = setTimeout(() => { t.className = 'toast'; }, 5000);
   }
 
   // Solo enlaces https de dominios de Microsoft para el login por código.
@@ -239,6 +397,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     } catch(e){ return false; }
   }
 
+  /** @param {string} k @param {string} l @param {string} d */
   const sw = (k,l,d) => `<div class="row gl"><div><div style="font-weight:600">${l}</div><div class="mu">${d}</div></div><button class="sw" role="switch" aria-label="${l}" aria-checked="${S.t[k]}" data-act="tg" data-k="${k}"></button></div>`;
   const seg = () => `<div class="seg">${[['mods','Mods'],['shaders','Shaders'],['packs','Resource packs'],['modpacks','Modpacks']].map(s=>`<button class="${S.sec==s[0]?'on':''}" data-act="seg" data-s="${s[0]}">${s[1]}</button>`).join('')}</div>`;
 
@@ -302,6 +461,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
 
   function msModal(){
     const c = S.msc;
+    if (!c) return '';
     return `<div class="md-back" data-act="msclose"><div class="md gl" style="width:min(460px,92vw);padding:26px;display:flex;flex-direction:column;gap:14px;text-align:center">
       <h2 style="margin:0">Iniciar sesión con Microsoft</h2>
       <div class="mu">1. Abrí la página de Microsoft<br>2. Ingresá este código</div>
@@ -328,7 +488,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
     const p = P[S.p];
     const g = S.pg;
     const btn = g===null ? 'Jugar' : g<100 ? 'Preparando… '+g+' %' : 'En juego';
-    const java = p ? (p.java ? ((S.javas.find(j => j.path===p.java)||{}).version || 'Java personalizado') : 'Java automático') : '';
+    const java = p ? (p.java ? (/** @type {{ version?: string }} */ (S.javas.find(j => j.path===p.java)||{})).version || 'Java personalizado' : 'Java automático') : '';
     const meta = p
       ? `<b>${esc(p.loader||'Vanilla')}</b><span class="sep">·</span>${esc(p.version)}<span class="sep">·</span>${p.ram} GB de RAM<span class="sep">·</span>${esc(java)}`
       : 'Creá una instancia para empezar a jugar.';
@@ -352,10 +512,10 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
           ${p?`<button class="btn-ghost" data-act="ped" data-i="${S.p}">Configurar</button>`:''}
         </div>
       </div>
-      <div class="hint"><i></i>${g===null?'Listo para jugar':esc(LBL[S.stage]||'Preparando…')}</div>
+      <div class="hint"><i></i>${g===null?'Listo para jugar':esc(/** @type {Record<string, string>} */ (LBL)[S.stage]||'Preparando…')}</div>
     </section>
 
-    ${g!==null?`<div class="gl launch"><div style="display:flex;justify-content:space-between;font-size:13px;color:#C9C7DD"><span>${LBL[S.stage]||''}</span><span>${g} %</span></div><div class="bar" style="margin-top:10px"><i style="width:${g}%"></i></div></div>`:''}
+    ${g!==null?`<div class="gl launch"><div style="display:flex;justify-content:space-between;font-size:13px;color:#C9C7DD"><span>${/** @type {Record<string, string>} */ (LBL)[S.stage]||''}</span><span>${g} %</span></div><div class="bar" style="margin-top:10px"><i style="width:${g}%"></i></div></div>`:''}
     ${S.launchErr?`<div class="gl launch" style="border-color:rgba(248,113,113,.5)"><b style="color:#F87171">No se pudo abrir el juego</b><div class="mu" style="margin-top:6px;white-space:pre-wrap;word-break:break-word">${esc(S.launchErr)}</div></div>`:''}
     ${S.launchMsg?`<div class="gl launch" style="border-color:rgba(52,211,153,.4)"><div class="mu" style="color:#6EE7B7;word-break:break-word">${esc(S.launchMsg)}</div></div>`:''}
 
@@ -367,7 +527,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
       <aside class="panel">
         <div class="head"><h3>Novedades</h3><button class="link" data-act="go" data-t="mods">Ver mods</button></div>
         <ul class="rows">
-          ${updNotes().map(txt=>`<li><div class="nthumb vi"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg></div><div class="t"><b>Novedad v${esc(S.appUpdate.version)}</b><span>${esc(txt)}</span></div></li>`).join('')}
+          ${updNotes().map(txt=>`<li><div class="nthumb vi"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg></div><div class="t"><b>Novedad v${esc(appUpdateInfo?.version || '')}</b><span>${esc(txt)}</span></div></li>`).join('')}
           <li><div class="nthumb cy"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg></div><div class="t"><b>Minecraft ${esc(latest)} disponible</b><span>Se descarga al iniciar el juego.</span></div></li>
           <li><div class="nthumb vi"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 20.5 7.5v9L12 21l-8.5-4.5v-9Z"/><path d="m3.5 7.5 8.5 4.5 8.5-4.5"/></svg></div><div class="t"><b>${modsN} ${modsN===1?'mod instalado':'mods instalados'}</b><span>${modsN?'Gestioná las actualizaciones desde Mods.':'Todavía no instalaste mods en esta instancia.'}</span></div></li>
           <li><div class="nthumb li"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.9 5.3 3.9 8.5s-1.3 6.1-3.9 8.5c-2.6-2.4-3.9-5.3-3.9-8.5s1.3-6.1 3.9-8.5Z"/></svg></div><div class="t"><b>Mundos compartidos</b><span>Todas las instancias comparten la carpeta de mundos.</span></div></li>
@@ -406,6 +566,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   }
 
   // ───────────── Mods / shaders / resource packs ─────────────
+  /** @param {string} kind */
   function installedList(kind){
     const files = S.files[kind] || [];
     // El backend escribe los archivos del modpack bajo el índice "mods", así
@@ -415,7 +576,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
       ? Object.keys(S.filemap.modpacks || {})
       : files;
     if (!effectiveFiles.length) return '';
-    const names = { mods:'Mods instalados', shaders:'Shaders instalados', packs:'Resource packs instalados', modpacks:'Modpacks instalados' };
+    const names = /** @type {Record<string, string>} */ ({ mods:'Mods instalados', shaders:'Shaders instalados', packs:'Resource packs instalados', modpacks:'Modpacks instalados' });
     const grad = kind==='mods' ? 'linear-gradient(135deg,#8B5CF6,#22D3EE)' : kind==='shaders' ? 'linear-gradient(135deg,#FBBF24,#F472B6)' : 'repeating-linear-gradient(90deg,rgba(0,0,0,.14) 0 8px,transparent 8px 16px),linear-gradient(135deg,#34D399,#22D3EE)';
     return `<div class="gl" style="grid-column:1/-1;padding:18px 20px;display:flex;flex-direction:column;gap:8px"><b>${names[kind]}</b>${effectiveFiles.map(f=>{
       // Para modpacks, f es el slug: resolver el filename real desde el índice
@@ -433,7 +594,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   function grid(){
     const kind = S.sec, q = S.q.trim(), res = S.results[kind];
     let h = '';
-    if (kind==='shaders' && !findFile('mods','iris')) h += irisBanner(S.busy['iris']);
+    if (kind==='shaders' && !findFile('mods','iris')) h += irisBanner(!!S.busy['iris']);
     if (!res){
       const err = S.searchErr[kind];
       h += err
@@ -455,7 +616,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
   }
   function mods(){
     const p = P[S.p];
-    const ph = { mods:'Buscar mods en Modrinth', shaders:'Buscar shaders en Modrinth', packs:'Buscar resource packs en Modrinth', modpacks:'Buscar modpacks en Modrinth' }[S.sec];
+    const ph = /** @type {Record<string, string>} */ ({ mods:'Buscar mods en Modrinth', shaders:'Buscar shaders en Modrinth', packs:'Buscar resource packs en Modrinth', modpacks:'Buscar modpacks en Modrinth' })[S.sec];
     const tabLabel = S.sec === 'modpacks' ? 'Modpacks' : 'Mods';
     return `<div class="mods-page"><div class="top"><h1>${tabLabel}</h1><div class="inst"><i></i>Instancia: <b>${p?esc(p.n):'—'}</b>${p?' · '+esc(p.loader||'Vanilla'):''}</div></div><div class="mods-bar"><div class="seg" role="group" aria-label="Tipo de contenido" id="kind">${[['mods','Mods'],['shaders','Shaders'],['packs','Resource packs'],['modpacks','Modpacks']].map(s=>`<button class="${S.sec==s[0]?'on':''}" data-act="seg" data-s="${s[0]}">${s[1]}</button>`).join('')}</div><div class="tabs" style="margin-top:10px"><button class="${S.subtab==='explore'?'on':''}" data-act="stab" data-v="explore">Explorar</button><button class="${S.subtab==='installed'?'on':''}" data-act="stab" data-v="installed">Instalados</button></div></div>${S.subtab==='explore'?`<div class="tools"><input id="q" class="srch" aria-label="${ph}" placeholder="${ph}" value="${esc(S.q)}"></div>${S.sec==='mods'&&!S.q.trim()?`<div class="chips">${['Todos','Optimización','Gráficos','Utilidades'].map(c=>`<button class="chip ${c==S.f?'on':''}" data-act="f" data-c="${c}">${c}</button>`).join('')}</div>`:''}<div class="${(S.sec==='mods'||S.sec==='modpacks')?'cgrid':'g3'}" id="grid">${grid()}</div>`:`<div class="list">${installedList(S.sec)}</div>`}</div>`;
   }
@@ -488,6 +649,7 @@ import { skinFigureMarkup, paintSkinFigures } from "$lib/skin-figure";
        S.migratingContent = false;
      }
    }
+/** @param {string} instance */
 async function loadInventory(instance){
     if (S.inv[instance]) return S.inv[instance];
     if (S.invLoading[instance]) return await S.invLoading[instance];
@@ -506,8 +668,15 @@ async function loadInventory(instance){
       if (m === null) m = await invoke('list_installed_mods', { instance }).catch(()=>[]);
       if (sh === null) sh = await invoke('list_shaderpacks', { instance }).catch(()=>[]);
       if (r === null) r = await invoke('list_resourcepacks', { instance }).catch(()=>[]);
+      /** @type {any} */
       const inv = { files:{ mods:m||[], shaders:sh||[], packs:r||[], modpacks:mpk||[] }, content:{ mods:mc||[], shaders:sc||[], packs:pc||[], modpacks:mp||[] }, icons:{ mods:{}, shaders:{}, packs:{}, modpacks:{} }, pstate: ps||[] };
-      for (const kind of ['mods','shaders','packs','modpacks']) { const arr = inv.content[kind] || []; const map = {}; for (const e of arr) if (e && e.file) map[e.file] = e.icon || ''; inv.icons[kind] = map; }
+      for (const kind of ['mods','shaders','packs','modpacks']) {
+        const arr = inv.content[kind] || [];
+        /** @type {Record<string, string>} */
+        const map = {};
+        for (const e of arr) if (e && e.file) map[e.file] = e.icon || '';
+        inv.icons[kind] = map;
+      }
       S.inv[instance] = inv;
       delete S.invLoading[instance];
       return inv;
@@ -515,6 +684,7 @@ async function loadInventory(instance){
     S.invLoading[instance] = promise;
     return promise;
   }
+  /** @param {string} instance */
   async function syncInventory(instance){
     const inv = await loadInventory(instance);
     S.files = inv.files; S.content = inv.content; S.contentIcons = inv.icons; S.pstate = inv.pstate;
@@ -531,6 +701,7 @@ async function loadInventory(instance){
       S.files[kind] = r.map(x=>x.file);
       S.content[kind] = r;
       S.contentIcons[kind] = {};
+      /** @type {Record<string, string>} */
       const m = {}; for (const e of r) if (e && e.file) m[e.file] = e.icon || '';
       S.contentIcons[kind] = m;
     }
@@ -634,7 +805,7 @@ async function savePacks(){
     }
     // Caché fresca: no consultar de nuevo.
     if (cached && (Date.now() - cached.ts) < 300000) return;
-    const cmd = { mods:'search_mods', shaders:'search_shaders', packs:'search_resourcepacks', modpacks:'search_modpacks' }[kind];
+    const cmd = /** @type {Record<string, string>} */ ({ mods:'search_mods', shaders:'search_shaders', packs:'search_resourcepacks', modpacks:'search_modpacks' })[kind];
     let promise = (async () => {
       let res;
       try {
@@ -652,6 +823,7 @@ async function savePacks(){
         refreshGrid();
         return;
       }
+      /** @type {ResultItem[]} */
       let arr = Array.isArray(res) ? res : [];
       // Modpacks: priorizar los compatibles con la instancia actual (versión y loader).
       if (kind === 'modpacks') {
@@ -659,6 +831,7 @@ async function savePacks(){
         const mc = (p && p.version || '').trim();
         const loader = (p && p.loader || 'Vanilla').toLowerCase();
         arr = arr.slice().sort((a, b) => {
+          /** @param {ResultItem} r */
           const score = r => {
             let s = 0;
             if (mc && Array.isArray(r.versions) && r.versions.includes(mc)) s += 2;
@@ -681,7 +854,9 @@ async function savePacks(){
   }
 
   // Identificador de operación para correlacionar eventos de performance.
+  /** @type {string | null} */
   let perfOpId = null;
+  /** @param {string} stage @param {string} [extra] */
   function perfLog(stage, extra='') {
     if (!import.meta.env.DEV) return;
     const t = Date.now();
@@ -690,6 +865,7 @@ async function savePacks(){
     try { invoke('log_performance_event', { event: msg }).catch(()=>{}); } catch(e){}
   }
 
+  /** @param {string} kind @param {string} slug */
   async function doInstall(kind, slug){
     const instance = inst();
     const p = P[S.p];
@@ -739,6 +915,7 @@ async function savePacks(){
         const newMods = (S.files.mods || []).filter(f => !modsBefore.has(f));
         if (newMods.length) {
           const key = 'obsidia.modpack-files.' + instance;
+          /** @type {Record<string, string[]>} */
           let map = {}; try { map = JSON.parse(localStorage.getItem(key) || '{}'); } catch(e){}
           map[r.slug] = [...new Set([...(map[r.slug] || []), ...newMods])];
           try { localStorage.setItem(key, JSON.stringify(map)); } catch(e){}
@@ -761,6 +938,7 @@ async function savePacks(){
       perfOpId = slug+'-'+Date.now();
       perfLog('clic_instalar');
       S.busy[slug] = 1; refreshGrid();
+      /** @type {any} */
       let result = null;
       const preKey = `${slug}|${instance}`;
       const pre = S.prePlans.find(x => x && x.key === preKey);
@@ -784,7 +962,7 @@ async function savePacks(){
       }
       progressClear(slug, instance);
       if (!S.busy[slug] || !result) { delete S.busy[slug]; render(); return; }
-      const plan = result.plan;
+      const plan = /** @type {Plan} */ (result.plan);
       const planId = result.plan_id;
       const pending = (plan.dependencies||[]).filter(d => !d.already_installed);
       if (pending.length === 0) {
@@ -887,6 +1065,7 @@ async function savePacks(){
 
 
   function servers(){
+    /** @param {number} x */
     const pc = x => x<60?'#34D399':x<120?'#FBBF24':'#F87171';
     return `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap"><h1>Servidores</h1><div style="display:flex;gap:10px;flex-wrap:wrap"><button class="sec" style="height:44px" data-act="sref">${S.rf?'Actualizando…':'Actualizar'}</button><button class="ib" style="margin:0;padding:0 22px;height:44px" data-act="sadd">+ Añadir servidor</button></div></div>
     ${S.af?`<div class="gl" style="padding:18px 20px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><input id="sn" class="srch" style="flex:1;min-width:180px" aria-label="Nombre del servidor" placeholder="Nombre del servidor" value="${esc(S.ns)}"><input id="sa" class="srch" style="flex:1;min-width:220px" aria-label="Dirección del servidor" placeholder="Dirección (ej. mi.servidor.net)" value="${esc(S.na)}"><button class="ib" style="margin:0;padding:0 24px;height:48px" data-act="ssave">${S.es!==null?'Guardar cambios':'Guardar'}</button><button class="sec" style="height:48px" data-act="scancel">Cancelar</button></div>`:''}
@@ -901,7 +1080,7 @@ async function savePacks(){
     S.rf = false; if (S.tab==='servers') render();
   }
   async function loadServers(){
-    const list = await invoke('get_servers').catch(e => { toast(String(e), true); return []; });
+    const list = /** @type {any[]} */ (await invoke('get_servers').catch(e => { toast(String(e), true); return []; }));
     S.sv = (list||[]).map(s => ({ n:s.name, a:s.address, v:s.version, on:null, pg:0 }));
   }
 
@@ -1017,6 +1196,7 @@ function account(){
   }
 
   // ───────────── Lanzar el juego ─────────────
+  /** @param {Profile} p */
   async function findLoaderVersion(p){
     const inst = await invoke('get_installed_versions').catch(()=>[]);
     const installed = Array.isArray(inst) ? inst : [];
@@ -1032,6 +1212,7 @@ function account(){
     // Orden numérico ("0.16.10" > "0.9.3"); el orden alfabético elegiría el loader equivocado.
     return installed.filter(v => rx.test(v)).sort((a,b) => a.localeCompare(b, undefined, { numeric:true })).pop() || null;
   }
+  /** @param {Profile} p */
   async function launchVersionId(p){
     if (!p.loader || p.loader==='Vanilla') return p.version;
     let id = await findLoaderVersion(p);
@@ -1046,6 +1227,7 @@ function account(){
     return id;
   }
   // Aplica la skin elegida al resource pack del juego (solo modo offline).
+  /** @param {boolean} [silent] @param {string} [instance] */
   async function applySkinToGame(silent, instance){
     if (S.ms){ if (!silent) toast('Con cuenta Microsoft se usa tu skin oficial: no se aplica el pack offline.', true); return false; }
     const url = S.skins[S.sk];
@@ -1057,6 +1239,7 @@ function account(){
       return true;
     } catch(e){ if (!silent) toast('No se pudo aplicar la skin: '+e, true); return false; }
   }
+  /** @param {string} [server] */
   async function play(server){
     if (S.pg !== null) return;
     const p = P[S.p];
@@ -1071,7 +1254,7 @@ function account(){
       un = await listen('launch-progress', ev => {
         const { stage, done, total, instance } = ev.payload || {};
         if (instance && instance !== instanceId) return;
-        const r = STG[stage] || [0,99];
+        const r = /** @type {Record<string, number[]>} */ (STG)[stage] || [0,99];
         S.stage = stage;
         S.pg = Math.min(99, Math.round(r[0] + (r[1]-r[0]) * (total > 0 ? done/total : 0)));
         if (S.tab==='home') render();
@@ -1112,6 +1295,7 @@ function account(){
   // sincroniza el modelo, persiste y aplica por la ruta existente (con su
   // aviso si hay sesión Microsoft: la skin queda guardada pero el juego usa
   // la oficial). Relee el almacén porque el editor lo escribió directo.
+  /** @param {{ skinId: string, model: string }} info */
   async function onEditorSave(info){
     const i = slotIndexOfId(info.skinId);
     if (i < 0) { render(); return; }
@@ -1136,9 +1320,10 @@ function account(){
       return false;
     }
   }
+  /** @param {string | null} [select] */
   async function loadProfiles(select){
     // Si profiles.json está dañado se avisa (con la ruta del respaldo) en vez de mostrar una lista vacía sin explicación.
-    const list = await invoke('get_profiles').catch(e => { toast(String(e), true); return []; });
+    const list = /** @type {any[]} */ (await invoke('get_profiles').catch(e => { toast(String(e), true); return []; }));
     P = (list||[]).map(p => {
       const loader = p.loader || 'Vanilla';
       return { n:p.name, version:p.version, loader, loaderVersion:p.loader_version||'', ram:normRam(p.ram), java:p.java_path||'', username:p.username, fullscreen:!!p.fullscreen, id:p.id||'', block:p.block||'', s:loader+' · '+p.version };
@@ -1148,6 +1333,7 @@ function account(){
     S.p = i >= 0 ? i : 0;
     render();
   }
+  /** @param {number} i */
   function selectProfile(i){
     S.p = i;
     try { localStorage.setItem('obsidia.sel', P[i] ? P[i].n : ''); } catch(e){}
@@ -1156,6 +1342,7 @@ function account(){
     S.np = true; S.npEdit = -1; S.npName = ''; S.npVersion = VERSIONS[0] || '1.21.4'; S.npLoader = 'Vanilla';
     S.npLoaderVersion = ''; S.npRam = Math.min(S.defRam, S.totalRam); S.npJava = ''; S.npErr = ''; S.npBusy = false; S.npFullscreen = false; S.npBlock = ''; render();
   }
+  /** @param {number} i */
   function openEdit(i){
     const p = P[i]; if (!p) return;
     // Un perfil legacy no tiene id: editarlo crearía otra instancia y dejaría un duplicado.
@@ -1170,6 +1357,7 @@ function account(){
     S.npBusy = true;
     render();
     try {
+      /** @type {(id: string) => string} */
       const val = id => { const e = Q(id); return e ? e.value : ''; };
       const name = val('#np-name').trim() || ('Instancia '+(P.length+1));
       S.npName = name; S.npVersion = val('#np-version') || S.npVersion || (VERSIONS && VERSIONS[0]) || '1.21.4'; S.npLoader = val('#np-loader') || 'Vanilla';
@@ -1202,6 +1390,7 @@ function account(){
   // guardada en segundo plano mientras la interfaz dice "offline".
   let msCancelled = false;
   function closeMs(){ msCancelled = true; invoke('ms_cancel').catch(()=>{}); S.msc = null; render(); }
+  /** @param {any} e */
   async function onClick(e){
     const b = e.target.closest('[data-act]');
     if (!b) return;
@@ -1271,6 +1460,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
       // Modpacks: borrar también los mods que instaló el modpack.
       if (d.kind === 'modpacks') {
         const key = 'obsidia.modpack-files.' + inst();
+        /** @type {Record<string, any>} */
         let map = {}; try { map = JSON.parse(localStorage.getItem(key) || '{}'); } catch(e){}
         const mods = Array.isArray(map[d.file]) ? map[d.file] : [];
         let failed = 0;
@@ -1286,7 +1476,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
         await refreshKind('mods');
         return;
       }
-      const folder = { mods:'mods', shaders:'shaderpacks', packs:'resourcepacks' }[d.kind];
+      const folder = /** @type {Record<string, string>} */ ({ mods:'mods', shaders:'shaderpacks', packs:'resourcepacks' })[d.kind];
       try { await invoke('delete_file_in', { folder, name:d.file, instance:inst() }); forgetFile(d.kind, d.file); toast('Eliminado.'); }
       catch(err){
         const e = String(err);
@@ -1298,7 +1488,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
       await refreshKind('mods');
     }
     else if (a=='openmod'){
-      const type = { mods:'mod', shaders:'shader', packs:'resourcepack', modpacks:'modpack' }[d.kind];
+      const type = /** @type {Record<string, string>} */ ({ mods:'mod', shaders:'shader', packs:'resourcepack', modpacks:'modpack' })[d.kind];
       const url = `https://modrinth.com/${type}/${encodeURIComponent(d.slug)}`;
       invoke('plugin:opener|open_url', { url }).catch(() => window.open(url, '_blank'));
     }
@@ -1373,6 +1563,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     else if (a=='mso'){ invoke('ms_logout').catch(()=>{}); S.ms = false; render(); }
   }
 
+  /** @param {any} e */
   function onChange(e){
     if (e.target && e.target.id=='skinfile'){
       const f = e.target.files && e.target.files[0];
@@ -1410,6 +1601,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     else if (e.target && e.target.id=='np-fullscreen') S.npFullscreen = !!e.target.checked;
     else if (e.target && e.target.id && String(e.target.id).startsWith('oblab-')){ oblabHandleChange(oblabCtx(), e); }
   }
+  /** @param {any} e */
   function onInput(e){
     const id = e.target.id;
     if (id=='q'){ S.q = e.target.value; clearTimeout(S.dt); S.dt = setTimeout(doSearch, 350); }
@@ -1418,7 +1610,9 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
       S.nick = e.target.value; const acc = Q('#acc'); if (acc) acc.innerHTML = accCard(S.sk, S.nick, S.ms, S.skins);
       const ok = validName(S.nick);
       document.querySelectorAll('.js-name').forEach(n => { n.textContent = S.nick || 'Jugador'; });
-      document.querySelectorAll('.js-valid').forEach(n => { n.textContent = ok ? 'Nombre válido' : 'Usá de 3 a 16 letras, números o guion bajo.'; n.style.color = ok ? '#6EE7B7' : '#FCD34D'; });
+      /** @type {NodeListOf<HTMLElement>} */
+      const valids = document.querySelectorAll('.js-valid');
+      valids.forEach(n => { n.textContent = ok ? 'Nombre válido' : 'Usá de 3 a 16 letras, números o guion bajo.'; n.style.color = ok ? '#6EE7B7' : '#FCD34D'; });
       if (ok){ clearTimeout(S.pt); S.pt = setTimeout(persistSettings, 400); }
     }
     else if (id=='np-name'){ S.npName = e.target.value; }
@@ -1431,6 +1625,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     else if (id=='olab-new-name'){ S.oblab.newName = e.target.value; }
     else if (id=='olab-import-name'){ S.oblab.importName = e.target.value; }
   }
+  /** @param {any} e */
   function onKey(e){
     if ((e.key==='Enter' || e.key===' ') && e.target.matches && e.target.matches('[role=button][data-act]')){ e.preventDefault(); e.target.click(); }
     if (e.key==='Escape' && S.plan){ S.plan = null; S.planSlug=''; S.planKind=''; S.planId=null; S.planInstance=''; render(); }
@@ -1439,7 +1634,9 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
 
   // ───────────── Render ─────────────
 
-  function oblabCtx(){ return { S:()=>S, P:()=>P, Q, invoke, render, toast, inst, versions:()=>VERSIONS, confirm: (m)=>confirm(m), loadProfiles }; }
+  /** @param {string} m */
+  function askConfirm(m){ return confirm(m); }
+  function oblabCtx(){ return { S:()=>S, P:()=>P, Q, invoke, render, toast, inst, versions:()=>VERSIONS, confirm: askConfirm, loadProfiles }; }
 
   function render(){
     const view = Q('#view');
@@ -1447,15 +1644,20 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     // Conservar el scroll al reemplazar el innerHTML.
     const wrapEl = Q('#wrap');
     const wrapScroll = wrapEl ? wrapEl.scrollTop : 0;
+    /** @type {Record<string, any>} */
     const scrolls = {};
-    view.querySelectorAll('[data-scroll]').forEach(n => { scrolls[n.dataset.scroll] = n.scrollTop; });
-    const ae = document.activeElement;
+    /** @type {NodeListOf<HTMLElement>} */
+    const scrollNodes = view.querySelectorAll('[data-scroll]');
+    scrollNodes.forEach(n => { scrolls[String(n.dataset.scroll)] = n.scrollTop; });
+    const ae = /** @type {any} */ (document.activeElement);
     const focusId = ae && ae.id ? ae.id : '';
     const selStart = ae && typeof ae.selectionStart === 'number' ? ae.selectionStart : null;
     const selEnd = ae && typeof ae.selectionEnd === 'number' ? ae.selectionEnd : null;
     navHtml = TABS.map(([k,label])=>`<button class="${S.tab===k?'on':''}" data-act="go" data-t="${k}" aria-label="${label}">${ic(k)}<span>${esc(label)}</span></button>`).join('');
     accHtml = accCard(S.sk, S.nick, S.ms, S.skins);
-    let html = (S.tab==='oblab' ? oblabView(oblabCtx()) : { home, profiles, mods, servers, settings, account }[S.tab]());
+    /** @type {Record<string, () => string>} */
+    const views = { home, profiles, mods, servers, settings, account };
+    let html = (S.tab==='oblab' ? oblabView(oblabCtx()) : views[S.tab]());
     if (S.np) html += npModal();
     if (S.msc) html += msModal();
     if (S.plan) html += planModal();
@@ -1476,8 +1678,10 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
       });
     }
     if (wrapEl) wrapEl.scrollTop = wrapScroll;
-    view.querySelectorAll('[data-scroll]').forEach(n => {
-      if (Object.prototype.hasOwnProperty.call(scrolls, n.dataset.scroll)) n.scrollTop = scrolls[n.dataset.scroll];
+    /** @type {NodeListOf<HTMLElement>} */
+    const restoreNodes = view.querySelectorAll('[data-scroll]');
+    restoreNodes.forEach(n => {
+      if (Object.prototype.hasOwnProperty.call(scrolls, String(n.dataset.scroll))) n.scrollTop = scrolls[String(n.dataset.scroll)];
     });
     paintSkinCanvases(view);
     paintSkinFigures(view);
@@ -1513,8 +1717,8 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
             invoke('get_total_ram').catch(()=>16),
             invoke('detect_javas').catch(()=>[])
           ]);
-          const installed = await invoke('get_installed_versions').catch(()=>[]);
-          VERSIONS = [...new Set([...(remote||[]), ...(installed||[]).filter(v => /^\d/.test(v) && !/forge|fabric/.test(v))])];
+          const installed = /** @type {string[]} */ (await invoke('get_installed_versions').catch(()=>[]));
+          VERSIONS = [...new Set([.../** @type {string[]} */ (remote||[]), ...(installed||[]).filter(v => /^\d/.test(v) && !/forge|fabric/.test(v))])];
           S.totalRam = totalRam || 16; S.javas = javas || [];
           if (settings){
             S.defRam = Math.min(normRam(settings.ram), S.totalRam);
@@ -1522,7 +1726,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
             S.nick = settings.username || S.nick;
           }
           if (msProfile){ S.ms = true; S.nick = msProfile.name || S.nick; }
-          try { S.skins = JSON.parse(localStorage.getItem('obsidia.skins') || '[]').slice(0,4); S.sk = Math.min(+localStorage.getItem('obsidia.sk') || (S.skins.length?0:-1), S.skins.length-1); S.skmodel = localStorage.getItem('obsidia.skmodel')==='slim'?'slim':'classic'; } catch(e){}
+          try { S.skins = JSON.parse(localStorage.getItem('obsidia.skins') || '[]').slice(0,4); S.sk = Math.min(+(localStorage.getItem('obsidia.sk') || 0) || (S.skins.length?0:-1), S.skins.length-1); S.skmodel = localStorage.getItem('obsidia.skmodel')==='slim'?'slim':'classic'; } catch(e){}
           render();
         } catch(e){ console.error(e); }
       })();
@@ -1542,11 +1746,14 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
   }
 
   // Progreso de instalación (install-progress) por slug.
+  /** @type {(() => void) | null} */
   let progressUn = null;
 
   // Pre-planificación por mouseover/focusin sobre botones "Instalar" de mods.
+  /** @type {ReturnType<typeof setTimeout> | null} */
   let prePlanTimer = null;
 
+  /** @param {string} slug @param {string} instance */
   async function prePlanMod(slug, instance){
     const key = `${slug}|${instance}`;
     if (S.prePlans.find(x => x && x.key === key)) return;
@@ -1554,7 +1761,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     try {
       const result = await invoke('plan_mod_dependencies', { slug, mcVersion:(p&&p.version)||'', loader:(p&&p.loader||'Vanilla').toLowerCase(), instance });
       if (result && result.plan) {
-        const iconUrl = (S.results && S.results.mods) ? S.results.mods.find(r => r.slug === slug)?.icon_url : null;
+        const iconUrl = (S.results && S.results.mods) ? S.results.mods.find(r => r.slug === slug)?.icon_url ?? null : null;
         S.prePlans.push({ key, plan: result.plan, planId: result.plan_id, ts: Date.now(), iconUrl });
         if (S.tab === 'mods') refreshGrid();
       }
@@ -1563,6 +1770,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     // dispara mouseover→mouseout→mouseover en bucle (parpadeo) y se pierde el clic.
   }
 
+  /** @param {any} e */
   function onPrePlanMouseOver(e){
     const b = e.target.closest('[data-act="inst"][data-kind="mods"]');
     if (!b) return;
@@ -1589,12 +1797,14 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
     // En producción se bloquean menú contextual y recarga; en dev quedan disponibles
     // para depurar. El menú sí se permite dentro de campos editables.
     const prod = import.meta.env.PROD;
+    /** @param {any} e */
     const blockCtx = e => {
       const t = e.target;
       const editable = t && t.closest && t.closest('input,textarea,select,[contenteditable=""],[contenteditable="true"]');
       if (editable) return;
       e.preventDefault();
     };
+    /** @param {any} e */
     const blockReload = e => { if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && (e.key === 'r' || e.key === 'R' || e.key === 'f' || e.key === 'F'))) e.preventDefault(); };
     if (prod) {
       document.addEventListener('contextmenu', blockCtx);

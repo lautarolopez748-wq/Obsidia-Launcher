@@ -23,11 +23,18 @@
     disposeOuterGeometries,
     outerKey,
     type FaceRect,
-    type OuterGeometryMap
+    type OuterGeometryMap,
+    type OuterSkinLike
   } from './lib/outerGeometry';
   import { onMount } from 'svelte';
 
   type BodyPartId = 'head' | 'body' | 'leftArm' | 'rightArm' | 'leftLeg' | 'rightLeg';
+  // skinview3d declara outerLayer como Object3D aunque en tiempo de ejecución
+  // es un Mesh con geometría propia; se tipa acá para operarlo sin castear en cada uso.
+  // Y modelListeners es private en sus tipos aunque en runtime es un array público.
+  function asOuterMesh(skin: skinview3d.SkinObject, part: BodyPartId): Mesh {
+    return skin[part].outerLayer as unknown as Mesh;
+  }
 
   let {
     color = '#6F97BF',
@@ -108,7 +115,7 @@
     if (!originalOuterGeometries) {
       originalOuterGeometries = new Map();
       for (const p of OUTER_PARTS) {
-        originalOuterGeometries.set(p, skin[p].outerLayer.geometry);
+        originalOuterGeometries.set(p, asOuterMesh(skin, p).geometry);
       }
     }
     const visibleNow = computeOuterVisible();
@@ -119,7 +126,7 @@
       // de modelType con el mismo valor hace que los listeners de skinview3d
       // reapliquen la escala de los brazos sobre la geometría horneada.
       for (const p of OUTER_PARTS) {
-        const mesh = skin[p].outerLayer;
+        const mesh = asOuterMesh(skin, p);
         const geo = currentOuterMap.get(p);
         if (geo) mesh.geometry = geo;
         mesh.scale.set(1, 1, 1);
@@ -134,7 +141,7 @@
       // siempre la geometría de skinview3d con sus escalas correctas, nunca
       // la salida de una regeneración anterior.
       for (const p of OUTER_PARTS) {
-        skin[p].outerLayer.geometry = originalOuterGeometries.get(p)!;
+        asOuterMesh(skin, p).geometry = originalOuterGeometries.get(p)!;
       }
       // Re-disparar el setter (mismo valor) para que skinview3d reaplique
       // las escalas/pivotes del modelo actual; el listener propio re-entra
@@ -143,12 +150,12 @@
       // importación 64×32.
       skin.modelType = skin.modelType;
       if (!(currentOuterMap && key === currentOuterKey)) {
-        const next = buildOuterGeometries(skin, visibleNow);
+        const next = buildOuterGeometries(skin as unknown as OuterSkinLike, visibleNow);
         if (currentOuterMap) disposeOuterGeometries(currentOuterMap);
         currentOuterMap = next;
         currentOuterKey = key;
         for (const p of OUTER_PARTS) {
-          const mesh = skin[p].outerLayer;
+          const mesh = asOuterMesh(skin, p);
           const geo = next.get(p);
           if (geo) mesh.geometry = geo;
         }
@@ -156,7 +163,7 @@
     // La geometría devuelta ya trae la escala horneada: en brazos cabe
     // resetearla ahora (sus listeners de modelType la reaplican antes).
     for (const p of OUTER_PARTS) {
-      skin[p].outerLayer.scale.set(1, 1, 1);
+      asOuterMesh(skin, p).scale.set(1, 1, 1);
     }
     skin.updateWorldMatrix(true, true);
     } finally {
@@ -185,9 +192,9 @@
   }
 
   onMount(() => {
-    const container = containerEl;
-    const canvas = canvasEl;
-    if (!container || !canvas) return undefined;
+    if (!containerEl || !canvasEl) return undefined;
+    const container: HTMLDivElement = containerEl;
+    const canvas: HTMLCanvasElement = canvasEl;
 
     const viewer = new skinview3d.SkinViewer({
       canvas,
@@ -230,7 +237,7 @@
     // reaplican la escala de los brazos; regenerateOuter la hornea en la
     // geometría y deja el mesh con scale 1). La llamada inicial cubre el
     // caso de la asignación de arriba, que ocurre antes del push.
-    skin.modelListeners.push(regenerateOuter);
+    (skin as unknown as { modelListeners: Array<() => void> }).modelListeners.push(regenerateOuter);
     regenerateOuter();
 
     viewer.animation = null;
@@ -239,11 +246,12 @@
     // cuerpo completo quede visible sin estirarse.
     viewer.zoom = 0.8;
     // Rotación solo con clic derecho. El clic izquierdo se usa para pintar.
+    // OrbitControls acepta null para desactivar un botón aunque sus tipos no lo declaren.
     viewer.controls.mouseButtons = {
       LEFT: null,
       MIDDLE: MOUSE.DOLLY,
       RIGHT: MOUSE.ROTATE,
-    };
+    } as unknown as typeof viewer.controls.mouseButtons;
     // Pose inicial de la cámara (después de fijar el zoom): referencia para
     // recentrar. Se captura una sola vez; no se modifica al cargar skins.
     const initialCameraPosition = viewer.camera.position.toArray() as [number, number, number];
@@ -553,7 +561,7 @@
     }
 
     function hitTest(event: PointerEvent): PixelHit | null {
-      const rect = canvasEl.getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return null;
 
       pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;

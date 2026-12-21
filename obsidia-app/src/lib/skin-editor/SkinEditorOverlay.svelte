@@ -10,7 +10,7 @@
     initialSkinId?: string | null;
     // Nombre de la skin abierta (null al crear una nueva desde cero).
     skinName?: string | null;
-    onEditorSave?: (info: { skinId: string; model: 'classic' | 'slim' }) => Promise<void>;
+    onEditorSave?: (info: { skinId: string; model: 'classic' | 'slim' }) => void | Promise<void>;
   } = $props();
 </script>
 

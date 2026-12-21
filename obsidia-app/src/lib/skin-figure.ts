@@ -142,7 +142,7 @@ export function paintSkinFigures(root: ParentNode | null): void {
       })
       .catch(() => {
         // Respaldo: figura plana con el pintor de siempre.
-        const scale = Math.max(1, Math.round(+img.dataset.figureScale || 8));
+        const scale = Math.max(1, Math.round(+(img.dataset.figureScale || 0) || 8));
         const tmp = document.createElement("div");
         tmp.innerHTML = skinFull(url, model, scale);
         const cv = tmp.firstElementChild;

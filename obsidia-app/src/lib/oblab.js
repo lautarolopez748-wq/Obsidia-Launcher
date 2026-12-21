@@ -1,5 +1,115 @@
 import { safeImageUrl } from './utils.js';
 
+/**
+ * @typedef {Object} OblabScanEntry
+ * @property {string} id
+ * @property {string} name
+ * @property {string} [mc_version]
+ * @property {string} [loader]
+ * @property {number} [mods]
+ * @property {boolean} [is_modpack]
+ * @property {string | null} [icon]
+ * @property {string | null} [block]
+ */
+/**
+ * @typedef {Object} OblabMod
+ * @property {string} filename
+ * @property {string} [name]
+ * @property {string} [slug]
+ * @property {string | null} [icon_url]
+ */
+/**
+ * @typedef {Object} OblabCard
+ * @property {string} id
+ * @property {string} n
+ * @property {string} [v]
+ * @property {string} loader
+ * @property {number} c
+ * @property {number} g
+ * @property {string | null} img
+ * @property {string | null} [block]
+ */
+/**
+ * @typedef {Object} OblabPlanTarget
+ * @property {string} [version_number]
+ * @property {string} [version_id]
+ * @property {string} [version_type]
+ */
+/**
+ * @typedef {Object} OblabPlanItem
+ * @property {string} filename
+ * @property {string} [name]
+ * @property {string | null} [icon_url]
+ * @property {string | null} [current_version_id]
+ * @property {string} [status]
+ * @property {string} [reason]
+ * @property {OblabPlanTarget} [target]
+ */
+/**
+ * @typedef {Object} OblabUpdateItem
+ * @property {string} n
+ * @property {string} filename
+ * @property {string | null} icon_url
+ * @property {string} [slug]
+ * @property {string} from
+ * @property {string} to
+ * @property {'ok' | 'wa' | 'err'} st
+ * @property {boolean} inc
+ * @property {OblabPlanItem} raw
+ */
+/**
+ * @typedef {Object} OblabImportInfo
+ * @property {string} [name]
+ * @property {string} [minecraft]
+ * @property {string} [loader]
+ * @property {number} [mods]
+ * @property {number} [size]
+ * @property {string | null} [icon]
+ */
+/**
+ * @typedef {Object} OblabState
+ * @property {string} sec
+ * @property {string} fmt
+ * @property {string} inst
+ * @property {OblabScanEntry[]} scan
+ * @property {OblabMod[]} mods
+ * @property {Record<string, boolean>} sel
+ * @property {string | null} img
+ * @property {string} name
+ * @property {string} src
+ * @property {string} ver
+ * @property {string} load
+ * @property {OblabUpdateItem[] | null} res
+ * @property {OblabImportInfo | null} imp
+ * @property {string} importPath
+ * @property {string} importName
+ * @property {boolean} busy
+ * @property {boolean} scanning
+ * @property {string} msg
+ * @property {string} err
+ * @property {OblabCard[]} packs
+ * @property {OblabCard[]} instances
+ * @property {Record<string, string>} icons
+ * @property {string} [mode]
+ * @property {string} [version]
+ * @property {string} [summary]
+ * @property {string} [targetMc]
+ * @property {string} [newName]
+ */
+/**
+ * @typedef {Object} OblabCtx
+ * @property {() => any[]} P
+ * @property {() => { p: number, oblab: OblabState }} S
+ * @property {(cmd: string, args?: any) => Promise<any>} invoke
+ * @property {(sel: string) => any} Q
+ * @property {() => void} render
+ * @property {() => string[]} versions
+ * @property {(id?: any) => Promise<any>} loadProfiles
+ * @property {(msg: string) => boolean} confirm
+ * @property {() => string} inst
+ */
+
+/** @returns {OblabState} */
 export function defaultOblabState() {
   return {
     sec: 'packs',
@@ -24,6 +134,7 @@ export function defaultOblabState() {
     err: '',
     packs: [],
     instances: [],
+    icons: {},
   };
 }
 
@@ -32,21 +143,32 @@ const CHEV = '<span class="ico"><svg width="14" height="14" viewBox="0 0 24 24" 
 const INFO = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>';
 const TRASH = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>';
 
+/** @param {unknown} n */
 const fmtBytes = (n) => { const v=Number(n||0); if(v<1024) return v+' B'; if(v<1024*1024) return (v/1024).toFixed(1)+' KB'; if(v<1024*1024*1024) return (v/(1024*1024)).toFixed(1)+' MB'; return (v/(1024*1024*1024)).toFixed(2)+' GB'; };
 const PNG_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 // Acepta solo PNG en data URL (íconos que devuelve el backend) o URLs https validadas.
+/** @param {unknown} src */
 function safePackIcon(src){ const s = String(src ?? '').trim(); return PNG_DATA_URL.test(s) ? s : safeImageUrl(s); }
+/** @param {{ name?: string, filename?: string, icon_url?: string | null }} m @param {number} i */
 function modIcon(m, i){
   const url = safeImageUrl(m.icon_url);
   const label = esc((m.name||m.filename||'?')[0].toUpperCase());
   return url ? `<img src="${url}" alt="" style="width:44px;height:44px;border-radius:12px;object-fit:contain;flex:none">` : `<div class="mi" style="background:${G[i%5]}">${label}</div>`;
 }
-function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+/** @type {Record<string, string>} */
+const ESC_MAP = { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' };
+/** @param {unknown} s */
+function esc(s){ return String(s ?? '').replace(/[&<>"']/g, c => ESC_MAP[c] ?? c); }
+/** @param {boolean} on @param {string} act @param {string} file */
 function sw(on,act,file){ return `<button class="sw" role="switch" aria-checked="${on?'true':'false'}" data-act="${act}" data-file="${esc(file)}"></button>`; }
+/** @param {[string, string][]} items @param {string} cur @param {string} act */
 function seg(items,cur,act){ return `<div class="seg">${items.map(([k,l])=>`<button class="${cur===k?'on':''}" data-act="${act}" data-v="${k}">${esc(l)}</button>`).join('')}</div>`; }
+/** @param {OblabCtx} ctx */
 function currentInstance(ctx){ const P=ctx.P(); const S=ctx.S(); return P[S.p]||null; }
+/** @param {OblabCtx} ctx */
 function currentInstanceId(ctx){ const p=currentInstance(ctx); return (p&&p.id)||'legacy'; }
 
+/** @param {OblabCtx} ctx @param {{ silent?: boolean }} [opts] */
 export async function oblabScan(ctx, opts={}){
   const O = ctx.S().oblab;
   O.err=''; if(!opts.silent) O.msg='';
@@ -69,12 +191,14 @@ export async function oblabScan(ctx, opts={}){
   O.scanning = false;
 }
 
+/** @param {OblabCtx} ctx @param {string} [id] */
 export async function oblabLoadMods(ctx, id){
   const O = ctx.S().oblab;
   const target = id || O.inst || currentInstanceId(ctx);
   O.inst = target; O.err='';
   try {
     O.mods = await ctx.invoke('oblab_list_mods', { instance: target });
+    /** @type {Record<string, boolean>} */
     const next={}; for(const m of O.mods) next[m.filename]=true; O.sel = next;
     // Traer iconos de Modrinth para los mods que no los traen en el indice.
     const need = O.mods.filter(m=>!m.icon_url && m.slug).map(m=>m.slug);
@@ -90,8 +214,11 @@ export async function oblabLoadMods(ctx, id){
   } catch(e){ O.err = String(e); O.mods=[]; }
 }
 
+/** @param {OblabCtx} ctx */
 function readForm(ctx){
-  const O = ctx.S().oblab; const g = (id) => ctx.Q('#'+id);
+  const O = ctx.S().oblab;
+  /** @type {(id: string) => any} */
+  const g = (id) => ctx.Q('#'+id);
   const name=g('oblab-pname'); if(name) O.name=name.value;
   const ver=g('oblab-ver'); if(ver) O.ver=ver.value;
   const load=g('oblab-load'); if(load) O.load=load.value;
@@ -99,6 +226,7 @@ function readForm(ctx){
   const iname=g('oblab-import-name'); if(iname) O.importName=iname.value;
 }
 
+/** @param {OblabCard} p @param {number} i @param {boolean} isPack */
 function cardView(p, i, isPack){
   const block = String(p.block || 'Crafting_Table').replace(/[^A-Za-z0-9_]/g, '') || 'Crafting_Table';
   const icon = safePackIcon(p.img);
@@ -107,6 +235,7 @@ function cardView(p, i, isPack){
     : `background-image:url('/images/blocks/${block}.png')`;
   return `<article class="card"><div class="thumb" style="${style}"><div><b>${esc(p.n)}</b></div></div><div class="meta"><span class="tag">${esc(p.v||'?')}</span><span class="tag">${esc(p.loader||'Vanilla')}</span><span class="tag">${p.c||0} mods</span></div><div class="foot"><button class="ib" data-act="olabexp" data-i="${i}" data-pack="${isPack?'1':'0'}">Exportar</button><button class="btn" data-act="olabupd" data-i="${i}" data-pack="${isPack?'1':'0'}">Actualizar</button>${isPack?`<button class="mb" data-act="olabdel" data-i="${i}" aria-label="Eliminar modpack">${TRASH}</button>`:''}</div></article>`;
 }
+/** @param {OblabCtx} ctx */
 function packsView(ctx){
   const O = ctx.S().oblab;
   const packs = (O.packs||[]).map((p,i)=>cardView(p,i,true)).join('');
@@ -118,6 +247,7 @@ function packsView(ctx){
   <div class="cgrid">${insts || '<div class="mu">No hay instancias propias detectadas.</div>'}</div>`;
 }
 
+/** @param {OblabCtx} ctx */
 function crearView(ctx){
   const O = ctx.S().oblab;
   const mods = O.mods || [];
@@ -133,6 +263,7 @@ function crearView(ctx){
     <div class="list" data-scroll="oblab-mods">${mods.map((m,i)=>`<div class="rowi">${modIcon(m,i)}<span class="n">${esc(m.name||m.filename)}<small>${esc(m.filename)}</small></span>${sw(!!O.sel[m.filename],'olabtm',m.filename)}</div>`).join('') || '<div class="mu" style="padding:8px 0">No se detectaron mods en la instancia activa.</div>'}</div></div></div>`;
 }
 
+/** @param {OblabCtx} ctx */
 function importarView(ctx){
   const O = ctx.S().oblab;
   const imp = O.imp;
@@ -141,9 +272,11 @@ function importarView(ctx){
   ${imp?`<div class="pcard" style="margin-top:16px"><div class="slot" style="${icon?`background-image:url('${icon}');background-size:cover;background-position:center`:`background:${G[4]}`}"></div><div class="pinfo"><b>${esc(imp.name||'Modpack')}</b><span>${esc(imp.minecraft||'?')} · ${esc(imp.loader||'Vanilla')} · ${imp.mods||0} mods · ${esc(fmtBytes(imp.size||0))}</span></div><button class="ib" data-act="olabdoimp" ${O.busy?'disabled':''}>${O.busy?'Importando...':'Importar'}</button></div><div class="field" style="margin-top:12px"><label for="oblab-import-name">Nombre de la instancia</label><input id="oblab-import-name" class="np-in" maxlength="48" autocomplete="off" placeholder="Ej: Aventura de Lucas" value="${esc(O.importName||imp.name||'')}"></div><div class="note" style="margin-top:12px">${INFO}<span>Se crea una instancia nueva con los mods del archivo. Podés jugarla apenas termine.</span></div>`:''}</div>`;
 }
 
+/** @param {OblabCtx} ctx */
 function resultsView(ctx){
   const O = ctx.S().oblab;
   const res = O.res || [];
+  /** @param {OblabUpdateItem} r */
   const applyIcons = (r) => { if (!r.icon_url && r.slug && O.icons[r.slug]) r.icon_url = O.icons[r.slug]; return r; };
   const bad = res.filter(r=>r.st!=='ok').length;
   const ok = res.length - bad;
@@ -155,6 +288,7 @@ function resultsView(ctx){
   <div style="display:flex;gap:10px"><button class="ib" data-act="olabapply" ${O.busy?'disabled':''}>${O.busy?'Aplicando...':'Aplicar actualización'}</button><button class="btn" data-act="olabcancel">Cancelar</button></div></div>`;
 }
 
+/** @param {OblabCtx} ctx */
 function actualizarView(ctx){
   const O = ctx.S().oblab;
   const cur = currentInstance(ctx);
@@ -175,13 +309,17 @@ function actualizarView(ctx){
     ${O.res?resultsView(ctx):''}`;
 }
 
+/** @type {Record<string, (ctx: OblabCtx) => string>} */
+const OBLAB_VIEWS = { packs: packsView, crear: crearView, importar: importarView, actualizar: actualizarView };
+
+/** @param {OblabCtx} ctx */
 export function oblabView(ctx){
   const S = ctx.S(); const O = S.oblab;
   const cur = currentInstance(ctx);
   const instName = cur ? cur.name : 'Sin instancia';
   const instMeta = cur ? (cur.loader||'Vanilla') : '';
   const mc = cur ? (cur.version||'?') : '?';
-  const body = ({packs:packsView, crear:crearView, importar:importarView, actualizar:actualizarView}[O.sec] || packsView)(ctx);
+  const body = (OBLAB_VIEWS[O.sec] || packsView)(ctx);
   const msg = O.msg ? `<div class="oblab-msg ok">${esc(O.msg)}</div>` : '';
   const err = O.err ? `<div class="oblab-msg bad">${esc(O.err)}</div>` : '';
   return `<div class="oblab-page">
@@ -197,6 +335,7 @@ export function oblabView(ctx){
 /// Se enrutan según la sección de Oblab abierta:
 /// - Exportar: una imagen PNG se usa como ícono del modpack.
 /// - Importar / Actualizar: un .oblab/.mrpack/.zip se carga como paquete.
+/** @param {OblabCtx} ctx @param {string[]} paths */
 export async function oblabHandleDrop(ctx, paths){
   const S = ctx.S(); const O = S.oblab;
   const R = () => ctx.render();
@@ -227,26 +366,31 @@ export async function oblabHandleDrop(ctx, paths){
   R();
 }
 
-export async function oblabHandleChange(ctx, e){  const O = ctx.S().oblab;
-  const id = e.target && e.target.id;
-  if (id === 'oblab-pname') { O.name = e.target.value; return; }
-  if (id === 'oblab-src') { O.src = e.target.value; O.res = null; ctx.render(); return; }
-  if (id === 'oblab-ver') { O.ver = e.target.value; O.res = null; return; }
-  if (id === 'oblab-load') { O.load = e.target.value; O.res = null; return; }
-  if (id === 'oblab-import-name') { O.importName = e.target.value; return; }
-  const act = e.target && e.target.dataset && e.target.dataset.act;
+/** @param {OblabCtx} ctx @param {Event} e */
+export async function oblabHandleChange(ctx, e){
+  const O = ctx.S().oblab;
+  const t = /** @type {HTMLInputElement} */ (e.target);
+  const id = t && t.id;
+  if (id === 'oblab-pname') { O.name = t.value; return; }
+  if (id === 'oblab-src') { O.src = t.value; O.res = null; ctx.render(); return; }
+  if (id === 'oblab-ver') { O.ver = t.value; O.res = null; return; }
+  if (id === 'oblab-load') { O.load = t.value; O.res = null; return; }
+  if (id === 'oblab-import-name') { O.importName = t.value; return; }
+  const act = t && t.dataset && t.dataset.act;
   if (act === 'olabtm') {
-    const f = e.target.dataset.file; if (f) { O.sel[f] = !!e.target.checked; ctx.render(); }
+    const f = t.dataset.file; if (f) { O.sel[f] = !!t.checked; ctx.render(); }
   }
   if (act === 'olabdec') {
-    const f = e.target.dataset.file;
-    if (O.res && f) { const r = O.res.find(x=>x.filename===f); if (r) { r.inc = !!e.target.checked; ctx.render(); } }
+    const f = t.dataset.file;
+    if (O.res && f) { const r = O.res.find(x=>x.filename===f); if (r) { r.inc = !!t.checked; ctx.render(); } }
   }
 }
 
+/** @param {OblabCtx} ctx @param {string} a @param {Record<string, string | undefined>} d @param {any} [e] @param {any} [b] */
 export async function oblabHandleAction(ctx, a, d, e, b){
   const S = ctx.S(); const O = S.oblab;
   const R = () => ctx.render();
+  /** @param {unknown} x */
   const err = (x) => { O.err = String(x); O.busy=false; O.scanning=false; R(); };
   try {
     if (a==='olabtm'){ const f=d.file; if(f){ O.sel[f]=!O.sel[f]; R(); } }
@@ -260,7 +404,12 @@ export async function oblabHandleAction(ctx, a, d, e, b){
       await oblabLoadMods(ctx, O.inst || ctx.inst());
       O.scanning=false; O.msg = (O.mods||[]).length + ' mods y ' + (O.packs||[]).length + ' instancias detectadas'; R();
     }
-    else if (a==='olaball'){ const next={}; for(const m of (O.mods||[])) next[m.filename]=true; O.sel=next; R(); }
+    else if (a==='olaball'){
+      /** @type {Record<string, boolean>} */
+      const next={};
+      for(const m of (O.mods||[])) next[m.filename]=true;
+      O.sel=next; R();
+    }
     else if (a==='olabnone'){ O.sel={}; R(); }
     else if (a==='olabpickimg'){
       readForm(ctx);
@@ -288,7 +437,7 @@ export async function oblabHandleAction(ctx, a, d, e, b){
     else if (a==='olabexp'){
       const p = (d.pack==='1' ? (O.packs||[]) : (O.instances||[]))[Number(d.i)]; if (!p) return;
       O.err=''; O.msg=''; O.busy=true; R();
-      const mods = await ctx.invoke('oblab_list_mods', { instance: p.id });
+      const mods = /** @type {OblabMod[]} */ (await ctx.invoke('oblab_list_mods', { instance: p.id }));
       const selected = mods.map(m=>m.filename);
       const dest = await ctx.invoke('oblab_pick_export_dest', { name: p.n, format: O.fmt || 'oblab' });
       if (!dest) { O.busy=false; R(); return; }
@@ -344,7 +493,7 @@ export async function oblabHandleAction(ctx, a, d, e, b){
       const targetId = O.src && O.src.startsWith('inst:') ? O.src.slice(5) : (O.inst || ctx.inst());
       if (!O.ver) { O.err='Elegí la versión de Minecraft destino.'; R(); return; }
       O.busy=true; R();
-      const plan = await ctx.invoke('oblab_check_updates', { instance: targetId, targetMc: O.ver, targetLoader: O.load || 'Vanilla' });
+      const plan = /** @type {{ items?: OblabPlanItem[] }} */ (await ctx.invoke('oblab_check_updates', { instance: targetId, targetMc: O.ver, targetLoader: O.load || 'Vanilla' }));
       O.res = (plan.items||[]).map(it => ({
         n: it.name || it.filename,
         filename: it.filename,
