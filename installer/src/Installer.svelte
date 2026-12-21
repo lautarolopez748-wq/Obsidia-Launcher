@@ -26,6 +26,7 @@
   let pct = $state(0);
   let stage = $state('');
   let error = $state('');
+  let launchError = $state('');
 
   const steps = ['Bienvenida', 'Ubicación', 'Instalando', 'Listo'];
 
@@ -68,8 +69,7 @@
       await invoke('install_obsidia', {
         dir: dir.trim(),
         desktopShortcut,
-        startMenuShortcut,
-        openWhenDone
+        startMenuShortcut
       });
       pct = 100;
       stage = 'Listo';
@@ -80,6 +80,15 @@
   }
 
   async function finish() {
+    launchError = '';
+    if (openWhenDone) {
+      try {
+        await invoke('launch_obsidia', { dir: dir.trim() });
+      } catch (e) {
+        launchError = String(e);
+        return;
+      }
+    }
     const w = win();
     if (!w) return;
     await w.close().catch(() => {});
@@ -222,6 +231,7 @@
               </div>
             </div>
             <label class="opencheck"><input type="checkbox" bind:checked={openWhenDone} />Abrir Obsidia al terminar</label>
+            {#if launchError}<div class="launch-err">{launchError}</div>{/if}
           </div>
         </div>
         <div class="actions">
@@ -668,5 +678,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+  .launch-err {
+    margin-left: 26px;
+    font-size: 12px;
+    color: #fb7185;
   }
 </style>

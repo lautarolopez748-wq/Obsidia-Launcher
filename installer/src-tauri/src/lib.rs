@@ -147,7 +147,6 @@ fn install_obsidia(
     dir: String,
     desktop_shortcut: bool,
     start_menu_shortcut: bool,
-    open_when_done: bool,
 ) -> Result<(), String> {
     let target = PathBuf::from(dir.trim());
     if !target.is_absolute() {
@@ -217,14 +216,25 @@ fn install_obsidia(
         }
 
         emit(&app, 100, "Listo");
-        if open_when_done {
-            let _ = Command::new(&exe).spawn();
-        }
         Ok(())
     })();
 
     let _ = std::fs::remove_file(&setup);
     result
+}
+
+/// Abre Obsidia ya instalada. Se llama recién al hacer clic en "Finalizar",
+/// no al terminar la copia de archivos.
+#[tauri::command]
+fn launch_obsidia(dir: String) -> Result<(), String> {
+    let exe = PathBuf::from(dir.trim()).join("obsidia-app.exe");
+    if !exe.exists() {
+        return Err("No se encontró Obsidia en la carpeta de instalación.".to_string());
+    }
+    Command::new(&exe)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("No se pudo abrir Obsidia: {e}"))
 }
 
 /// Modo updater: reejecuta el setup NSIS embebido con los mismos flags que
@@ -256,7 +266,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             installer_info,
             pick_install_dir,
-            install_obsidia
+            install_obsidia,
+            launch_obsidia
         ])
         .run(tauri::generate_context!())
         .expect("error while running installer");
