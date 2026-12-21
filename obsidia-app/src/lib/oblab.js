@@ -1,3 +1,5 @@
+import { safeImageUrl } from './utils.js';
+
 export function defaultOblabState() {
   return {
     sec: 'packs',
@@ -31,9 +33,11 @@ const INFO = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke
 const TRASH = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>';
 
 const fmtBytes = (n) => { const v=Number(n||0); if(v<1024) return v+' B'; if(v<1024*1024) return (v/1024).toFixed(1)+' KB'; if(v<1024*1024*1024) return (v/(1024*1024)).toFixed(1)+' MB'; return (v/(1024*1024*1024)).toFixed(2)+' GB'; };
-function safeImg(src){ const u=String(src||''); return /^https:\/\//i.test(u) ? u.replace(/'/g,'%27') : ''; }
+const PNG_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+// Acepta solo PNG en data URL (íconos que devuelve el backend) o URLs https validadas.
+function safePackIcon(src){ const s = String(src ?? '').trim(); return PNG_DATA_URL.test(s) ? s : safeImageUrl(s); }
 function modIcon(m, i){
-  const url = safeImg(m.icon_url);
+  const url = safeImageUrl(m.icon_url);
   const label = esc((m.name||m.filename||'?')[0].toUpperCase());
   return url ? `<img src="${url}" alt="" style="width:44px;height:44px;border-radius:12px;object-fit:contain;flex:none">` : `<div class="mi" style="background:${G[i%5]}">${label}</div>`;
 }
@@ -96,9 +100,10 @@ function readForm(ctx){
 }
 
 function cardView(p, i, isPack){
-  const block = esc(encodeURIComponent(p.block || 'Crafting_Table'));
-  const style = isPack && p.img
-    ? `background-image:url('${p.img}');background-size:cover;background-position:center`
+  const block = String(p.block || 'Crafting_Table').replace(/[^A-Za-z0-9_]/g, '') || 'Crafting_Table';
+  const icon = safePackIcon(p.img);
+  const style = isPack && icon
+    ? `background-image:url('${icon}');background-size:cover;background-position:center`
     : `background-image:url('/images/blocks/${block}.png')`;
   return `<article class="card"><div class="thumb" style="${style}"><div><b>${esc(p.n)}</b></div></div><div class="meta"><span class="tag">${esc(p.v||'?')}</span><span class="tag">${esc(p.loader||'Vanilla')}</span><span class="tag">${p.c||0} mods</span></div><div class="foot"><button class="ib" data-act="olabexp" data-i="${i}" data-pack="${isPack?'1':'0'}">Exportar</button><button class="btn" data-act="olabupd" data-i="${i}" data-pack="${isPack?'1':'0'}">Actualizar</button>${isPack?`<button class="mb" data-act="olabdel" data-i="${i}" aria-label="Eliminar modpack">${TRASH}</button>`:''}</div></article>`;
 }
@@ -117,8 +122,9 @@ function crearView(ctx){
   const O = ctx.S().oblab;
   const mods = O.mods || [];
   const n = mods.filter(m=>O.sel[m.filename]).length;
+  const img = safePackIcon(O.img);
   return `<div class="cols"><div class="panel">
-    <div class="field"><label>Imagen del modpack</label><div class="drop imgbox" data-act="olabpickimg" style="${O.img?`background-image:url('${O.img}');background-size:cover;background-position:center;border-style:solid`:''}">${O.img?'':'<b>Elegir imagen</b>PNG · o soltá una acá'}</div></div>
+    <div class="field"><label>Imagen del modpack</label><div class="drop imgbox" data-act="olabpickimg" style="${img?`background-image:url('${img}');background-size:cover;background-position:center;border-style:solid`:''}">${img?'':'<b>Elegir imagen</b>PNG · o soltá una acá'}</div></div>
     <div class="field"><label>Formato</label>${seg([["oblab",".oblab"],["mrpack",".mrpack"],["zip",".zip"]],O.fmt,"olabfmt")}</div>
     <div class="field"><label for="oblab-pname">Nombre</label><input id="oblab-pname" class="np-in" maxlength="32" autocomplete="off" placeholder="Ej: Mi pack de aventura" value="${esc(O.name)}"></div>
     <button class="ib" style="width:100%" data-act="olabmk" ${O.busy?'disabled':''}>${O.busy?'Exportando...':'Exportar modpack'}</button></div>
@@ -130,8 +136,9 @@ function crearView(ctx){
 function importarView(ctx){
   const O = ctx.S().oblab;
   const imp = O.imp;
+  const icon = safePackIcon(imp && imp.icon);
   return `<div class="panel"><div class="drop" style="min-height:170px" data-act="olabimpick"><b>Soltá un modpack acá</b>Acepta .oblab, .mrpack (Modrinth) y .zip. O hacé clic para elegirlo.</div>
-  ${imp?`<div class="pcard" style="margin-top:16px"><div class="slot" style="${imp.icon?`background-image:url('${imp.icon}');background-size:cover;background-position:center`:`background:${G[4]}`}"></div><div class="pinfo"><b>${esc(imp.name||'Modpack')}</b><span>${esc(imp.minecraft||'?')} · ${esc(imp.loader||'Vanilla')} · ${imp.mods||0} mods · ${esc(fmtBytes(imp.size||0))}</span></div><button class="ib" data-act="olabdoimp" ${O.busy?'disabled':''}>${O.busy?'Importando...':'Importar'}</button></div><div class="field" style="margin-top:12px"><label for="oblab-import-name">Nombre de la instancia</label><input id="oblab-import-name" class="np-in" maxlength="48" autocomplete="off" placeholder="Ej: Aventura de Lucas" value="${esc(O.importName||imp.name||'')}"></div><div class="note" style="margin-top:12px">${INFO}<span>Se crea una instancia nueva con los mods del archivo. Podés jugarla apenas termine.</span></div>`:''}</div>`;
+  ${imp?`<div class="pcard" style="margin-top:16px"><div class="slot" style="${icon?`background-image:url('${icon}');background-size:cover;background-position:center`:`background:${G[4]}`}"></div><div class="pinfo"><b>${esc(imp.name||'Modpack')}</b><span>${esc(imp.minecraft||'?')} · ${esc(imp.loader||'Vanilla')} · ${imp.mods||0} mods · ${esc(fmtBytes(imp.size||0))}</span></div><button class="ib" data-act="olabdoimp" ${O.busy?'disabled':''}>${O.busy?'Importando...':'Importar'}</button></div><div class="field" style="margin-top:12px"><label for="oblab-import-name">Nombre de la instancia</label><input id="oblab-import-name" class="np-in" maxlength="48" autocomplete="off" placeholder="Ej: Aventura de Lucas" value="${esc(O.importName||imp.name||'')}"></div><div class="note" style="margin-top:12px">${INFO}<span>Se crea una instancia nueva con los mods del archivo. Podés jugarla apenas termine.</span></div>`:''}</div>`;
 }
 
 function resultsView(ctx){

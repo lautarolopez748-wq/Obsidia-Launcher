@@ -118,7 +118,7 @@ export function modCard(kind, r, busy, installedFile, progress) {
   const safe = safeImageUrl(r.icon_url);
   const ico = safe
     ? `<img src="${safe}" alt="${esc(r.title)}" style="width:60px;height:60px;object-fit:contain">`
-    : `<div class="ico">${r.title.charAt(0).toUpperCase()}</div>`;
+    : `<div class="ico">${esc(r.title.charAt(0).toUpperCase())}</div>`;
 
   let tags = '';
   if (r.categories && Array.isArray(r.categories)) {
@@ -128,7 +128,7 @@ export function modCard(kind, r, busy, installedFile, progress) {
     tags += r.loaders.map(l => `<span class="tag">${esc(l)}</span>`).join('');
   }
 
-  const dl = (r.downloads || 0).toLocaleString('es-AR') + ' descargas';
+  const dl = esc((r.downloads || 0).toLocaleString('es-AR')) + ' descargas';
 
   let btnLabel = 'Instalar';
   let btnDisabled = false;
@@ -174,7 +174,7 @@ export function resCard(kind, r, busy, installedFile, progress) {
   }
   if (btnDisabled || busy){ btnDisabled = true; }
   if (inst){ btnLabel = 'Instalado ✓'; }
-  return `<div class="mc gl">${thumb}<div class="mu" style="line-height:1.5">${esc(r.description)}</div><div class="mu" style="font-size:12px">${(r.downloads || 0).toLocaleString('es-AR')} descargas</div><div style="display:flex;gap:10px;margin-top:auto"><button class="ib ${inst ? 'in' : ''}" style="flex:1;margin:0" ${btnDisabled ? 'disabled' : ''} data-act="inst" data-kind="${kind}" data-slug="${esc(r.slug)}">${btnLabel}</button>${inst ? trb(kind, inst, 38) : ''}<button class="sec" style="height:38px;padding:0 14px" data-act="openmod" data-kind="${kind}" data-slug="${esc(r.slug)}">Ver</button></div></div>`;
+  return `<div class="mc gl">${thumb}<div class="mu" style="line-height:1.5">${esc(r.description)}</div><div class="mu" style="font-size:12px">${esc((r.downloads || 0).toLocaleString('es-AR'))} descargas</div><div style="display:flex;gap:10px;margin-top:auto"><button class="ib ${inst ? 'in' : ''}" style="flex:1;margin:0" ${btnDisabled ? 'disabled' : ''} data-act="inst" data-kind="${kind}" data-slug="${esc(r.slug)}">${btnLabel}</button>${inst ? trb(kind, inst, 38) : ''}<button class="sec" style="height:38px;padding:0 14px" data-act="openmod" data-kind="${kind}" data-slug="${esc(r.slug)}">Ver</button></div></div>`;
 }
 
 export function irisBanner(busy) {

@@ -913,7 +913,7 @@ function account(){
     const ramGb = p.ram || S.defRam || 4;
     const skinUrl = S.sk >= 0 && S.sk < S.skins.length ? S.skins[S.sk] : null;
     const modelLabel = S.skmodel === 'slim' ? 'Fino' : 'Clásico';
-    const currentSkinLabel = S.sk >= 0 ? (slotNameAt(S.sk) || `Skin ${S.sk + 1}`) : 'Sin skin';
+    const currentSkinLabel = esc(S.sk >= 0 ? (slotNameAt(S.sk) || `Skin ${S.sk + 1}`) : 'Sin skin');
 
     const skinBig = skinFigureMarkup(skinUrl, S.skmodel, 8);
     const previewSkinImg = skinFigureMarkup(skinUrl, S.skmodel, 5);
