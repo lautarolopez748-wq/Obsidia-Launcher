@@ -1,0 +1,60 @@
+name: CI Windows
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Check, build y tests (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: obsidia-app
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Configurar Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: obsidia-app/package-lock.json
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Chequeo de tipos
+        run: npm run check
+
+      - name: Build del frontend
+        run: npm run build
+
+      - name: Configurar Rust con clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache de Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: obsidia-app/src-tauri -> target
+
+      - name: Tests de Rust
+        working-directory: obsidia-app/src-tauri
+        run: cargo test --locked
+
+      - name: Clippy
+        working-directory: obsidia-app/src-tauri
+        run: cargo clippy --all-targets --locked
