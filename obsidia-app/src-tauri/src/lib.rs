@@ -1876,17 +1876,31 @@ pub struct ModResult {
 /// Contiene todos los campos necesarios para mostrar en la UI sin consultas adicionales.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModpackResult {
+    #[serde(alias = "project_id")]
     pub id: String,
     pub slug: String,
     pub title: String,
+    #[serde(default)]
     pub description: String,
     pub downloads: u64,
     #[serde(default)]
     pub icon_url: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_as_empty_string")]
     pub author: String,
+    #[serde(default)]
     pub categories: Vec<String>,
+    #[serde(default)]
     pub versions: Vec<String>,
+    #[serde(default)]
     pub loaders: Vec<String>,
+}
+
+/// Deserializa un string tratando `null` como cadena vacía.
+fn deserialize_null_as_empty_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 // Los tipos del plan viven en `dependencies` (resolución pura, sin red ni disco).

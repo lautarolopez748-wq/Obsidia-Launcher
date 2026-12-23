@@ -529,7 +529,7 @@ fn validate_project_slug(slug: &str) -> Result<(), String> {
 }
 
 /// Genera un identificador de instancia válido a partir de un nombre.
-/// Rechaza nombres vacíos, `legacy` y caracteres no permitidos.
+/// Rechaza nombres vacíos y `legacy`; sanitiza los caracteres no permitidos.
 pub(crate) fn validate_instance_name(name: &str) -> Result<String, String> {
     if name.trim().is_empty() {
         return Err("El nombre de la instancia no puede estar vacío".to_string());
@@ -999,9 +999,9 @@ mod tests {
     }
 
     #[test]
-    fn validate_instance_name_caracteres_invalidos_rechazados() {
-        assert!(validate_instance_name("../escape").is_err());
-        assert!(validate_instance_name("C:/windows").is_err());
+    fn validate_instance_name_sanea_caracteres_invalidos() {
+        assert_eq!(validate_instance_name("../escape").unwrap(), "escape");
+        assert_eq!(validate_instance_name("C:/windows").unwrap(), "Cwindows");
     }
 
     #[test]

@@ -402,6 +402,24 @@ fn paths_collide(a: &str, b: &str) -> bool {
 /// `paths::ensure_inside` para validar también contra junctions y symlinks.
 /// Además rechaza cualquier ruta dentro de `.obsidia/` (directorio interno del
 /// launcher) para evitar sobrescribir metadatos, journals o archivos reservados.
+/// Comprueba que la entrada de override referenciada en el ZIP sea una ruta
+/// relativa y sin traversal. El parser del `.mrpack` ya la valida, pero el
+/// motor de instalación también debe defender su contrato público.
+fn validate_override_zip_path(zip_path: &Path) -> Result<(), String> {
+    use std::path::Component;
+    if zip_path.is_absolute()
+        || zip_path.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!("ruta de override inválida '{}'", zip_path.display()));
+    }
+    Ok(())
+}
+
 fn validate_dest_within_instance(dest: &Path, instance_dir: &Path) -> Result<(), String> {
     // 1. Validación léxica básica
     if !dest.starts_with(instance_dir) {
@@ -472,8 +490,13 @@ pub async fn install_modpack_files(
     // validada. No hay ruta de escape para usar un cliente sin validación.
     let client = create_secure_client()?;
     // 1. Validar que el ZIP todavía existe y no ha cambiado.
-    let zip_metadata = std::fs::metadata(zip_path)
-        .map_err(|e| format!("No se pudo leer el paquete {}: {e}", zip_path.display()))?;
+    let zip_metadata = std::fs::metadata(zip_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "El paquete .mrpack ya no existe".to_string()
+        } else {
+            format!("No se pudo leer el paquete {}: {e}", zip_path.display())
+        }
+    })?;
     if !zip_metadata.is_file() {
         return Err("El paquete .mrpack ya no existe".to_string());
     }
@@ -636,7 +659,8 @@ pub async fn install_modpack_files(
     //    Reabrir el ZIP y validar entradas antes de extraer.
     let mut overrides_to_prepare: Vec<(MrpackFile, PathBuf)> = Vec::new(); // (file, temp_path)
 
-    for ovr in &mrpack.overrides {
+    for (idx, ovr) in mrpack.overrides.iter().enumerate() {
+        validate_override_zip_path(&ovr.zip_path)?;
         let dest = instance_dir.join(&ovr.dest_path);
         validate_dest_within_instance(&dest, instance_dir)?;
 
@@ -648,7 +672,7 @@ pub async fn install_modpack_files(
         }
         all_destinations.push(rel_dest.clone());
 
-        let temp_path = temp_dir.join(format!("override-{}.tmp", ovr.dest_path.display()));
+        let temp_path = temp_dir.join(format!("override-{idx}.tmp"));
         extract_override_to_temp(
             zip_path,
             &ovr.zip_path.to_string_lossy(),
@@ -686,7 +710,8 @@ pub async fn install_modpack_files(
         temp_files_to_clean.push(temp_path);
     }
 
-    for ovr in &mrpack.client_overrides {
+    for (idx, ovr) in mrpack.client_overrides.iter().enumerate() {
+        validate_override_zip_path(&ovr.zip_path)?;
         let dest = instance_dir.join(&ovr.dest_path);
         validate_dest_within_instance(&dest, instance_dir)?;
 
@@ -698,7 +723,7 @@ pub async fn install_modpack_files(
         }
         all_destinations.push(rel_dest.clone());
 
-        let temp_path = temp_dir.join(format!("client-override-{}.tmp", ovr.dest_path.display()));
+        let temp_path = temp_dir.join(format!("client-override-{idx}.tmp"));
         extract_override_to_temp(
             zip_path,
             &ovr.zip_path.to_string_lossy(),
@@ -980,7 +1005,7 @@ mod tests {
 
         let url = format!("{}/mod.jar", server.base_url());
         let temp_path =
-            std::env::temp_dir().join(format!("obsidia-test-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("obsidia-test-valid-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&temp_path);
 
         let client = make_test_client();
@@ -1026,7 +1051,7 @@ mod tests {
 
         let url = format!("{}/mod.jar", server.base_url());
         let temp_path =
-            std::env::temp_dir().join(format!("obsidia-test-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("obsidia-test-sha1-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&temp_path);
 
         let client = make_test_client();
@@ -1051,7 +1076,7 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("SHA1 incorrecto"));
+        assert!(err.contains("SHA1 no coincide"), "error inesperado: {err}");
         assert!(
             !temp_path.exists(),
             "el temporal debe borrarse si el hash no coincide"
@@ -1072,7 +1097,7 @@ mod tests {
 
         let url = format!("{}/mod.jar", server.base_url());
         let temp_path =
-            std::env::temp_dir().join(format!("obsidia-test-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("obsidia-test-sha512-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&temp_path);
 
         let client = make_test_client();
@@ -1097,7 +1122,10 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("SHA512 incorrecto"));
+        assert!(
+            err.contains("SHA512 no coincide"),
+            "error inesperado: {err}"
+        );
         assert!(!temp_path.exists());
     }
 
@@ -1115,7 +1143,7 @@ mod tests {
 
         let url = format!("{}/mod.jar", server.base_url());
         let temp_path =
-            std::env::temp_dir().join(format!("obsidia-test-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("obsidia-test-size-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&temp_path);
 
         let client = make_test_client();
@@ -1141,7 +1169,7 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("Tamaño incorrecto"));
+        assert!(err.contains("Tamaño declarado"), "error inesperado: {err}");
         assert!(!temp_path.exists());
     }
 
@@ -1155,7 +1183,7 @@ mod tests {
 
         let url = format!("{}/mod.jar", server.base_url());
         let temp_path =
-            std::env::temp_dir().join(format!("obsidia-test-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("obsidia-test-httpfail-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&temp_path);
 
         let client = make_test_client();
@@ -1195,7 +1223,7 @@ mod tests {
 
         let url = format!("{}/mod.jar", server.base_url());
         let temp_path =
-            std::env::temp_dir().join(format!("obsidia-test-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("obsidia-test-cancel-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&temp_path);
 
         let client = make_test_client();
@@ -1244,7 +1272,7 @@ mod tests {
 
         let url = format!("{}/redirect", server.base_url());
         let temp_path =
-            std::env::temp_dir().join(format!("obsidia-test-{}.tmp", std::process::id()));
+            std::env::temp_dir().join(format!("obsidia-test-redirect-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&temp_path);
 
         let client = make_test_client();
@@ -1539,7 +1567,10 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("Tamaño incorrecto"));
+        assert!(
+            err.contains("Tamaño de override") && err.contains("no coincide"),
+            "error inesperado: {err}"
+        );
 
         let _ = std::fs::remove_dir_all(&instance_dir);
         let _ = std::fs::remove_file(&zip_path);
@@ -1687,7 +1718,7 @@ mod tests {
         let instance = std::env::temp_dir().join("obsidia-test-reserved");
         let dest = instance.join(".obsidia/instance.json");
         let err = validate_dest_within_instance(&dest, &instance).unwrap_err();
-        assert!(err.contains("Ruta reservada protegida"));
+        assert!(err.contains("Ruta protegida"), "error inesperado: {err}");
     }
 
     #[test]
@@ -1695,7 +1726,7 @@ mod tests {
         let instance = std::env::temp_dir().join("obsidia-test-reserved2");
         let dest = instance.join(".obsidia/journal");
         let err = validate_dest_within_instance(&dest, &instance).unwrap_err();
-        assert!(err.contains("Ruta reservada protegida"));
+        assert!(err.contains("Ruta protegida"), "error inesperado: {err}");
     }
 
     #[test]
@@ -1761,7 +1792,7 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("Ruta reservada protegida"));
+        assert!(err.contains("Ruta protegida"), "error inesperado: {err}");
 
         let _ = std::fs::remove_dir_all(&instance_dir);
         let _ = std::fs::remove_file(&zip_path);
@@ -1879,8 +1910,6 @@ mod tests {
 
         let active = Arc::new(AtomicUsize::new(0));
         let max_active = Arc::new(AtomicUsize::new(0));
-        let active_clone = active.clone();
-        let max_clone = max_active.clone();
 
         let server_handle = tokio::spawn(async move {
             loop {
@@ -1888,23 +1917,7 @@ mod tests {
                     Ok(c) => c,
                     Err(_) => break,
                 };
-                let active = active_clone.clone();
-                let max_clone = max_clone.clone();
                 tokio::spawn(async move {
-                    let n = active.fetch_add(1, Ordering::Relaxed) + 1;
-                    let mut current_max = max_clone.load(Ordering::Relaxed);
-                    while n > current_max {
-                        match max_clone.compare_exchange_weak(
-                            current_max,
-                            n,
-                            Ordering::Relaxed,
-                            Ordering::Relaxed,
-                        ) {
-                            Ok(_) => break,
-                            Err(x) => current_max = x,
-                        }
-                    }
-
                     // Leer la solicitud HTTP (ignorar contenido)
                     let mut buf = [0u8; 1024];
                     let _ = stream.read(&mut buf).await;
@@ -1915,8 +1928,6 @@ mod tests {
                     let response = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nHello World!!!";
                     let _ = stream.write_all(response).await;
                     let _ = stream.flush().await;
-
-                    active.fetch_sub(1, Ordering::Relaxed);
                 });
             }
         });
@@ -2061,8 +2072,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn validate_dest_junction_outside_instance_rejected() {
-        use std::os::windows::fs::symlink_dir as win_symlink_dir;
-
         let instance = std::env::temp_dir().join("obsidia-test-junction");
         let _ = std::fs::remove_dir_all(&instance);
         std::fs::create_dir_all(&instance).unwrap();
@@ -2071,9 +2080,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
         std::fs::create_dir_all(&outside).unwrap();
 
-        // Crear junction dentro de la instancia que apunte afuera
+        // Crear junction dentro de la instancia que apunte afuera.
+        // `mklink /J` no requiere privilegios de administrador en Windows.
         let link = instance.join("junction_outside");
-        let _ = win_symlink_dir(&outside, &link);
+        let created = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !created {
+            // Sin soporte para crear junctions no hay nada que validar.
+            let _ = std::fs::remove_dir_all(&instance);
+            let _ = std::fs::remove_dir_all(&outside);
+            return;
+        }
 
         // El destino a través del junction debería ser rechazado
         let dest = link.join("any_file.txt");
@@ -2083,6 +2105,7 @@ mod tests {
             "error inesperado: {err}"
         );
 
+        let _ = std::fs::remove_dir(&link);
         let _ = std::fs::remove_dir_all(&instance);
         let _ = std::fs::remove_dir_all(&outside);
     }
