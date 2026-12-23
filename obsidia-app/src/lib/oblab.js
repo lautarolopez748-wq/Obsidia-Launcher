@@ -105,7 +105,7 @@ import { safeImageUrl } from './utils.js';
  * @property {() => void} render
  * @property {() => string[]} versions
  * @property {(id?: any) => Promise<any>} loadProfiles
- * @property {(msg: string) => boolean} confirm
+ * @property {(msg: string, opts?: { title?: string, danger?: boolean }) => Promise<boolean>} confirm
  * @property {() => string} inst
  */
 
@@ -447,7 +447,7 @@ export async function oblabHandleAction(ctx, a, d, e, b){
     }
     else if (a==='olabdel'){
       const p = (O.packs||[])[Number(d.i)]; if (!p) return;
-      if (!ctx.confirm('¿Eliminar la instancia "' + p.n + '"? Se va a borrar la instancia y sus archivos.')) return;
+      if (!(await ctx.confirm('¿Eliminar la instancia "' + p.n + '"? Se va a borrar la instancia y sus archivos.', { title: 'Eliminar instancia', danger: true }))) return;
       O.busy=true; O.err=''; O.msg=''; R();
       await ctx.invoke('delete_instance', { id: p.id });
       await ctx.loadProfiles(ctx.inst());
@@ -515,7 +515,7 @@ export async function oblabHandleAction(ctx, a, d, e, b){
       const selected = O.res.filter(r=>r.inc).map(r=>r.filename);
       if (!selected.length) { O.err='No hay mods seleccionados para aplicar.'; R(); return; }
       const bad = O.res.filter(r=>r.st!=='ok' && r.inc).length;
-      if (bad && !ctx.confirm('Hay ' + bad + ' mod(s) sin versión estable incluidos por tu decisión. Pueden no funcionar en ' + O.ver + '.\n\n¿Querés continuar igual?')) return;
+      if (bad && !(await ctx.confirm('Hay ' + bad + ' mod(s) sin versión estable incluidos por tu decisión. Pueden no funcionar en ' + O.ver + '.\n\n¿Querés continuar igual?', { title: 'Incluir mods sin versión estable' }))) return;
       O.busy=true; R();
       const mode = O.mode === 'copy' ? 'new' : 'inplace';
       const cur = (O.scan||[]).find(x=>x.id===targetId);

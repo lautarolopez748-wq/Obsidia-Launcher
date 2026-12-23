@@ -9,6 +9,8 @@ import Toast from "$lib/components/Toast.svelte";
 import SkinEditorOverlay from "$lib/skin-editor/SkinEditorOverlay.svelte";
 import UpdatePopup from "$lib/UpdatePopup.svelte";
 import BlockPicker from "$lib/components/BlockPicker.svelte";
+import ObsidiaDialog from "$lib/components/ObsidiaDialog.svelte";
+import { askConfirm as askConfirmDialog } from "$lib/dialog.svelte.js";
 // Etapa 2: puente del editor con el almacén real del lanzador.
 import { readSkinsDataUrls, slotIdAt, slotIndexOfId, slotNameAt, metaAppend, metaRemoveAt } from "$lib/skin-editor/launcher-store";
 
@@ -1411,7 +1413,7 @@ La instalación original de .minecraft no se moverá ni se borrará.
 Los mundos compartidos se conservan para todas las instancias.
 
 Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
-        if (!confirm(confirmMsg)) return;
+        if (!(await askConfirm(confirmMsg))) return;
         S.migratingProfile = p.n;
         render();
         try {
@@ -1634,8 +1636,20 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
 
   // ───────────── Render ─────────────
 
-  /** @param {string} m */
-  function askConfirm(m){ return confirm(m); }
+  /**
+   * Confirmación con el diálogo propio (las ventanas nuevas no bloquean el
+   * código como las nativas: siempre se espera la respuesta).
+   * @param {string} m
+   * @param {{ title?: string, danger?: boolean }} [opts]
+   */
+  async function askConfirm(m, opts = {}){
+    return await askConfirmDialog({
+      title: opts.title || 'Confirmar acción',
+      message: m,
+      danger: !!opts.danger,
+      acceptLabel: opts.danger ? 'Eliminar' : 'Aceptar'
+    });
+  }
   function oblabCtx(){ return { S:()=>S, P:()=>P, Q, invoke, render, toast, inst, versions:()=>VERSIONS, confirm: askConfirm, loadProfiles }; }
 
   function render(){
@@ -2367,6 +2381,7 @@ Esta acción es por este perfil solamente; no se migra nada automáticamente.`;
   <main id="view"></main>
 </div></div>
 <Toast />
+<ObsidiaDialog />
 
 {#if appUpdateInfo}
   <UpdatePopup info={appUpdateInfo} onclose={() => { appUpdateInfo = null; }} />

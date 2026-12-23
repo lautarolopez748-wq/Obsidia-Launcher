@@ -16,6 +16,8 @@
   } from './launcher-store';
   import { disposeThumbRenderer, renderThumb } from './thumbs';
   import { onMount } from 'svelte';
+  // Diálogos propios de Obsidia (texto, confirmación y avisos).
+  import { askConfirm, askText, notifyError, showToast } from '$lib/dialog.svelte.js';
 
   type Skin = { id: string; shirt: string; pants: string; hair: string; skin?: string };
   type Tool = 'pencil' | 'eraser' | 'fill' | 'picker';
@@ -259,17 +261,22 @@
     const editing = selectedLibraryId
       ? gallery.find((g) => g.id === selectedLibraryId) || null
       : null;
-    const raw = prompt('Nombre de la skin:', editing ? editing.name : '');
+    const raw = await askText({
+      title: editing ? 'Renombrar skin' : 'Guardar skin',
+      message: 'Nombre de la skin:',
+      initialValue: editing ? editing.name : '',
+      acceptLabel: editing ? 'Guardar cambios' : 'Guardar'
+    });
     // Cancelar el diálogo no debe bloquear el botón ni mostrar error.
     if (raw === null) return;
     const name = raw.trim();
     if (!name) {
-      alert('El nombre de la skin no puede quedar vacío.');
+      await notifyError('El nombre de la skin no puede quedar vacío.', { title: 'Nombre inválido' });
       return;
     }
     const api = historyApi;
     if (!api) {
-      alert('El visor aún no está listo. Esperá un momento e intentá de nuevo.');
+      await notifyError('El visor aún no está listo. Esperá un momento e intentá de nuevo.');
       return;
     }
     try {
@@ -289,14 +296,14 @@
       const record = editing
         ? await updateSkin(editing.id, name, model, pngBlob, thumbBlob)
         : await saveSkin(name, model, pngBlob, thumbBlob);
-      alert(editing ? `Skin "${name}" actualizada.` : `Skin "${name}" guardada en la biblioteca (id ${record.id.slice(0, 8)}…).`);
+      showToast(editing ? `Skin "${name}" actualizada.` : `Skin "${name}" guardada en la biblioteca.`);
       // El id es el del registro guardado (no el de la paleta):
       // el lanzador lo resuelve al slot para aplicar la skin al juego.
       onsave?.({ skinId: record.id, model, color: hex });
       // Refresco automático de la galería con la entrada nueva o actualizada.
       await refreshLibrary();
     } catch (err) {
-      alert(describeSaveError(err));
+      await notifyError(describeSaveError(err));
     }
   }
 
@@ -305,7 +312,7 @@
   async function handleImportFile(file: File): Promise<void> {
     // Validar tipo MIME
     if (!file.type.startsWith('image/')) {
-      alert('El archivo debe ser una imagen PNG.');
+      await notifyError('El archivo debe ser una imagen PNG.');
       return;
     }
 
@@ -315,7 +322,7 @@
     const pngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     for (let i = 0; i < 8; i++) {
       if (header[i] !== pngSignature[i]) {
-        alert('El archivo no es un PNG válido.');
+        await notifyError('El archivo no es un PNG válido.');
         return;
       }
     }
@@ -323,7 +330,7 @@
     // Decodificar imagen
     const img = new Image();
     img.src = URL.createObjectURL(file);
-    img.onload = () => {
+    img.onload = async () => {
       URL.revokeObjectURL(img.src);
 
       if ((img.width === 64 && img.height === 64) || (img.width === 64 && img.height === 32)) {
@@ -358,7 +365,7 @@
 
         const imageData = tempCtx.getImageData(0, 0, 64, 64);
         if (!historyApi) {
-          alert('El visor aún no está listo. Esperá un momento e intentá de nuevo.');
+          await notifyError('El visor aún no está listo. Esperá un momento e intentá de nuevo.');
           return;
         }
         // Legacy 64×32: el formato no tiene los bloques izquierdos exteriores
@@ -369,15 +376,15 @@
         try {
           historyApi.importSkin(imageData);
         } catch (err) {
-          alert(`No se pudo importar la imagen: ${(err as Error).message}`);
+          await notifyError(`No se pudo importar la imagen: ${(err as Error).message}`);
         }
       } else {
-        alert('Dimensiones de imagen no válidas. Se requieren 64×64 o 64×32.');
+        await notifyError('Dimensiones de imagen no válidas. Se requieren 64×64 o 64×32.');
       }
     };
-    img.onerror = () => {
+    img.onerror = async () => {
       URL.revokeObjectURL(img.src);
-      alert('No se pudo decodificar la imagen.');
+      await notifyError('No se pudo decodificar la imagen.');
     };
   }
 
@@ -502,7 +509,7 @@
       const record = await loadSkinById(entry.id);
       if (token !== loadToken) return; // hay una carga más reciente
       if (!record) {
-        alert('Esa skin ya no existe en la biblioteca.');
+        await notifyError('Esa skin ya no existe en la biblioteca.');
         await refreshLibrary();
         return;
       }
@@ -511,7 +518,7 @@
       if (token !== loadToken) return;
       const api = historyApi;
       if (!api) {
-        alert('El visor aún no está listo. Esperá un momento e intentá de nuevo.');
+        await notifyError('El visor aún no está listo. Esperá un momento e intentá de nuevo.');
         return;
       }
       // Aplica la textura (copia propia) y limpia Undo/Redo.
@@ -524,16 +531,19 @@
       onselect?.(record.id);
     } catch (err) {
       if (token !== loadToken) return; // el fallo es de una carga ya superada
-      alert(describeLoadError(err));
+      await notifyError(describeLoadError(err));
     }
   }
 
   // Elimina una entrada de la biblioteca. La textura cargada en el visor
   // queda intacta: el buffer en memoria es independiente del registro.
   async function handleDeleteEntry(entry: GalleryEntry): Promise<void> {
-    const confirmed = confirm(
-      `¿Eliminar la skin "${entry.name}" de la biblioteca? Esta acción no se puede deshacer.`
-    );
+    const confirmed = await askConfirm({
+      title: 'Eliminar skin',
+      message: `¿Eliminar la skin "${entry.name}" de la biblioteca? Esta acción no se puede deshacer.`,
+      danger: true,
+      acceptLabel: 'Eliminar'
+    });
     if (!confirmed) return;
 
     // Invalida cualquier carga en vuelo: evita que una selección pendiente
@@ -547,7 +557,7 @@
       // una entrada que dejó de existir: se invalida también al terminar.
       loadToken++;
       if (!existed) {
-        alert('Esa skin ya no existía en la biblioteca.');
+        await notifyError('Esa skin ya no existía en la biblioteca.');
       }
       // Si era la skin abierta, sólo se limpia la selección de la galería;
       // la textura y el modelo actuales del visor no se tocan.
@@ -555,7 +565,7 @@
       if (selectedId === entry.id) selectedId = '';
       await refreshLibrary();
     } catch (err) {
-      alert(describeLibraryError(err));
+      await notifyError(describeLibraryError(err));
       // Refrescar igual para mantener la galería coherente con la BD.
       await refreshLibrary();
     }
