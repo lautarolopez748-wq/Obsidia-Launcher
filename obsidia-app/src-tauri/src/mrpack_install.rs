@@ -1910,6 +1910,10 @@ mod tests {
 
         let active = Arc::new(AtomicUsize::new(0));
         let max_active = Arc::new(AtomicUsize::new(0));
+        let server_active = Arc::new(AtomicUsize::new(0));
+        let server_max_active = Arc::new(AtomicUsize::new(0));
+        let server_active_task = server_active.clone();
+        let server_max_task = server_max_active.clone();
 
         let server_handle = tokio::spawn(async move {
             loop {
@@ -1917,7 +1921,23 @@ mod tests {
                     Ok(c) => c,
                     Err(_) => break,
                 };
+                let server_active = server_active_task.clone();
+                let server_max = server_max_task.clone();
                 tokio::spawn(async move {
+                    let n = server_active.fetch_add(1, Ordering::Relaxed) + 1;
+                    let mut current_max = server_max.load(Ordering::Relaxed);
+                    while n > current_max {
+                        match server_max.compare_exchange_weak(
+                            current_max,
+                            n,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        ) {
+                            Ok(_) => break,
+                            Err(x) => current_max = x,
+                        }
+                    }
+
                     // Leer la solicitud HTTP (ignorar contenido)
                     let mut buf = [0u8; 1024];
                     let _ = stream.read(&mut buf).await;
@@ -1928,6 +1948,8 @@ mod tests {
                     let response = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\nHello World!!!";
                     let _ = stream.write_all(response).await;
                     let _ = stream.flush().await;
+
+                    server_active.fetch_sub(1, Ordering::Relaxed);
                 });
             }
         });
@@ -2014,7 +2036,12 @@ mod tests {
         let max = max_active.load(Ordering::Relaxed);
         assert!(
             max <= MAX_CONCURRENT_DOWNLOADS,
-            "Se superó el límite de descargas concurrentes: máximo {max}, permitido {MAX_CONCURRENT_DOWNLOADS}"
+            "Se superó el límite de descargas concurrentes en el cliente: máximo {max}, permitido {MAX_CONCURRENT_DOWNLOADS}"
+        );
+        let server_max = server_max_active.load(Ordering::Relaxed);
+        assert!(
+            server_max <= MAX_CONCURRENT_DOWNLOADS,
+            "Se superó el límite de descargas concurrentes en el servidor: máximo {server_max}, permitido {MAX_CONCURRENT_DOWNLOADS}"
         );
     }
 
@@ -2083,19 +2110,26 @@ mod tests {
         // Crear junction dentro de la instancia que apunte afuera.
         // `mklink /J` no requiere privilegios de administrador en Windows.
         let link = instance.join("junction_outside");
-        let created = std::process::Command::new("cmd")
+        let output = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&link)
             .arg(&outside)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !created {
-            // Sin soporte para crear junctions no hay nada que validar.
-            let _ = std::fs::remove_dir_all(&instance);
-            let _ = std::fs::remove_dir_all(&outside);
-            return;
-        }
+            .output();
+        let created = output.as_ref().map(|o| o.status.success()).unwrap_or(false);
+        assert!(
+            created,
+            "No se pudo crear el junction con `mklink /J` ({} -> {}): {}",
+            link.display(),
+            outside.display(),
+            match &output {
+                Ok(o) => {
+                    let stdout = String::from_utf8_lossy(&o.stdout);
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    format!("{}{}", stdout.trim(), stderr.trim())
+                }
+                Err(e) => e.to_string(),
+            }
+        );
 
         // El destino a través del junction debería ser rechazado
         let dest = link.join("any_file.txt");
